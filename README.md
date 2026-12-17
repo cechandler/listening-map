@@ -85,6 +85,7 @@ tests/                    Build and server tests (npm test) and a browser test (
 npm install
 npm test                                  # build and server tests
 npm run build -- --course theory-example  # then open dist/theory-example/preview.html
+npm run dev                               # build theory-example and serve http://localhost:5140/theory-example/preview.html
 npm run test:ui                           # browser test (set CHROMIUM_PATH if needed)
 ```
 The preview has a stand-in server, so Submit and Submissions work there (nothing is saved). Add `?as=student` to its address for the student view.

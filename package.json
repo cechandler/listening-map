@@ -5,6 +5,7 @@
   "description": "Listening Map: map the form of recorded music on a timeline, served as a Google Apps Script web app per course",
   "type": "module",
   "scripts": {
+    "dev": "node scripts/build.mjs --course theory-example && echo 'Open http://localhost:5140/theory-example/preview.html' && python3 -m http.server 5140 --directory dist",
     "test": "node --test tests/*.test.js",
     "build": "node scripts/build.mjs",
     "build:all": "node scripts/build.mjs --all",
