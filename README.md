@@ -80,6 +80,12 @@ scripts/deploy.mjs        Tests, builds, and pushes a course to Apps Script.
 tests/                    Build and server tests (npm test) and a browser test (npm run test:ui).
 ```
 
+## Environments
+- Setup: course tool from Phase 3
+- Local: npm run dev, http://localhost:5140/theory-example/preview.html
+- Test: none yet
+- Live: none yet
+
 ## Working on it
 ```
 npm install
