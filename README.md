@@ -5,7 +5,7 @@ Listening Map is an LTI 1.3 course tool for Nexus. Students mark sections, instr
 ## Environments
 - Setup: course tool
 - Local: npm run dev, http://localhost:5140 (launch page http://localhost:5141)
-- Test: https://listening-map-test.union-music.workers.dev and [Nexus course 28397](https://nexus.union.edu/course/view.php?id=28397) once deployed and registered
+- Test: https://listening-map-test.union-music.workers.dev and [Nexus course 28397](https://nexus.union.edu/course/view.php?id=28397), tool "Listening Map (test)"
 - Live: none yet
 
 ## Run locally

@@ -1,6 +1,6 @@
 # Listening Map test setup
 
-Use [Nexus course 28397](https://nexus.union.edu/course/view.php?id=28397) and the Worker `listening-map-test`. The test deployment and registration are pending. Leave the existing Theory Lab registration in place.
+Use [Nexus course 28397](https://nexus.union.edu/course/view.php?id=28397) and the Worker `listening-map-test`. Deployed, registered and checked in Nexus on 2026-12-18 (sections 1 to 3). Section 4, direct access to `/admin`, is not set up. Leave the existing Theory Lab registration in place.
 
 ## 1. Deploy the test Worker
 
