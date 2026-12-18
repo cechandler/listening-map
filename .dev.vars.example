@@ -1,0 +1,2 @@
+DEV_PLATFORMS=[{"label":"Fake Moodle (local)","issuer":"http://localhost:5141","clientId":"fake-client","deploymentIds":["1"],"authUrl":"http://localhost:5141/mod/lti/auth.php","tokenUrl":"http://localhost:5141/mod/lti/token.php","jwksUrl":"http://localhost:5141/mod/lti/certs.php"}]
+DEV_LOGIN=1

@@ -1,22 +1,31 @@
 {
   "name": "listening-map",
-  "version": "2.0.0",
   "private": true,
-  "description": "Listening Map: map the form of recorded music on a timeline, served as a Google Apps Script web app per course",
   "type": "module",
   "scripts": {
-    "dev": "node scripts/build.mjs --course theory-example && echo 'Open http://localhost:5140/theory-example/preview.html' && python3 -m http.server 5140 --directory dist",
-    "test": "node --test tests/*.test.js",
-    "build": "node scripts/build.mjs",
-    "build:all": "node scripts/build.mjs --all",
-    "test:ui": "node scripts/build.mjs && node tests/ui/run.mjs",
-    "deploy": "node scripts/deploy.mjs"
+    "gen": "node scripts/gen.mjs",
+    "pretest": "node scripts/gen.mjs",
+    "test": "vitest run test/*.test.ts",
+    "typecheck": "node scripts/gen.mjs && tsc --noEmit",
+    "predev": "npm run gen && wrangler d1 migrations apply listening-map-test --local",
+    "dev": "course-tool-dev --name \"Listening Map\" --tool 5140 --moodle 5141",
+    "predeploy": "node scripts/gen.mjs",
+    "deploy": "wrangler deploy",
+    "pree2e": "node scripts/gen.mjs",
+    "e2e": "node test/e2e.mjs",
+    "test:ui": "npm run gen && node test/ui.mjs"
+  },
+  "dependencies": {
+    "course-tool-lti": "github:cechandler/course-tool-lti#v0.1.0",
+    "hono": "^4.13.24",
+    "jose": "^6.3.1"
   },
   "devDependencies": {
-    "@google/clasp": "^3.4.1",
+    "@cloudflare/workers-types": "^5.20261208.1",
+    "@types/node": "^26.6.11",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.172.1",
     "playwright": "^1.55.0"
-  },
-  "engines": {
-    "node": ">=20"
   }
 }

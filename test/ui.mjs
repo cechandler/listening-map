@@ -1,60 +1,85 @@
-// Browser test: drives dist/<course>/preview.html. Run: npm run test:ui [-- <course>]
-// Set CHROMIUM_PATH if Playwright's own browser isn't installed. Screenshots of every theme go to dist/screens/.
-import { chromium } from "playwright";
+// Browser test of the Listening Map editor (/c/<course>). The steps are the Listening Map project's own UI tests,
+// run in its new home, plus saving, handing in, class comments, and grading against a small stand-in for the server.
+// Run: npm run test:ui (set CHROMIUM_PATH if Playwright's own browser isn't installed). The real server side is
+// covered by test/e2e.mjs in the e2e run.
+import { createRequire } from "node:module";
+import http from "node:http";
 import path from "node:path";
 import fs from "node:fs";
 import assert from "node:assert/strict";
+import { LISTEN_HASH, LISTEN_JS, LISTEN_SHELL } from "../src/gen/listen.js";
 
-const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../..");
-const course = process.argv[2] || "theory-example";
-const url = "file://" + path.join(root, "dist", course, "preview.html");
-const shots = path.join(root, "dist", "screens");
+const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
+const { chromium } = createRequire(path.join(root, "package.json"))("playwright");
+const shots = path.join(root, "dist", "listen-screens");
 fs.mkdirSync(shots, { recursive: true });
+
+// The stand-in server: one student, one free map at a time, one assignment, one graded map.
+const db = { maps: {}, n: 0, calls: [], asg: { id: "G-1", title: "Map a song", intro: "Map the form.", window: "open", opensAt: 0, closesAt: 0, grading: "points", points: 10, classMap: "each", link: "" }, comments: [] };
+const demoFile = () => ({ app: "listening-map", version: 1, meta: { title: "Peer map", composer: "", student: "", notes: "" }, source: { type: "file", name: "piece.mp3", duration: 80 }, grid: { on: false, bpm: 120, bpb: 4, offset: 0, snap: false }, tierNames: ["Phrases"], tiers: [[{ id: "p", start: 0, end: 80, label: "A", color: "teal", aux: false, elide: false, comment: "" }]], markers: [], instruments: [] });
+const fns = {
+  listenHome: () => ({ course: { name: "Test" }, role: "student", maps: Object.values(db.maps).filter((m) => !m.asg).map((m) => ({ id: m.id, title: JSON.parse(m.data).meta.title, updated: 1 })), assignments: [{ ...db.asg, map: "", started: false, handed: 0, graded: 0 }] }),
+  listenSave: (x) => {
+    if (x.id) { const m = db.maps[x.id]; if (m.rev !== x.rev) return { stale: true, rev: m.rev }; m.data = x.data; m.rev++; return { id: m.id, rev: m.rev, at: 1 }; }
+    const id = "M-" + ++db.n; db.maps[id] = { id, rev: 1, data: x.data, asg: x.asg }; return { id, rev: 1, at: 1 };
+  },
+  listenOpen: (w) => {
+    if (w.view) return { mode: "class", asg: db.asg, map: { id: w.view, title: "Peer map", data: demoFile(), handed: 1, published: false, name: "Pat Peer", own: false }, comments: db.comments.some((c) => c.mine) ? db.comments : [], hidden: db.comments.some((c) => c.mine) ? 0 : db.comments.length, canComment: true, grade: null };
+    if (w.grade) return { mode: "grade", asg: db.asg, map: { id: w.grade, title: "Peer map", data: demoFile(), handed: 1, times: 1, name: "Pat Peer" }, onlyComments: false, peerComments: 2, comments: db.graded || [], linked: true, grade: db.grade || null, next: null, waiting: 0 };
+    const m = w.map ? db.maps[w.map] : Object.values(db.maps).find((x) => x.asg === w.asg);
+    return { mode: "edit", asg: w.asg ? db.asg : null, comments: [], grade: null, map: m ? { id: m.id, rev: m.rev, data: JSON.parse(m.data), handed: m.handed || 0, changed: !!m.handed && m.handed !== m.data } : null };
+  },
+  listenHandIn: (id) => { db.maps[id].handed = db.maps[id].data; return fns.listenOpen({ asg: db.maps[id].asg }); },
+  listenComment: (id, t, body) => { db.comments.push({ id: "K-" + ++db.n, kind: "class", t, body, at: 1, mine: true, name: "Me" }); return fns.listenOpen({ view: id }); },
+  listenGradeComment: (id, t, body) => { (db.graded ||= []).push({ id: "K-" + ++db.n, kind: "grade", t, body, at: 1, mine: true, name: "Teacher" }); return fns.listenOpen({ grade: id }); },
+  sendFeedback: (b, i, note) => { db.note = note; return true; },
+  listenGrade: (id, pts, note) => { db.grade = { score: Number(pts), max: 10, note, at: 2, again: false }; return { ...fns.listenOpen({ grade: id }), sent: "sent" }; },
+};
+const API = `window.LM_API = function (fn, args) { return fetch("/api/" + fn, { method: "POST", body: JSON.stringify(args) }).then(function (r) { return r.json(); }).then(function (j) { if (!j.ok) throw new Error(j.error); return j.v; }); };`;
+const server = http.createServer((req, res) => {
+  if (req.url.startsWith("/api/")) {
+    let b = ""; req.on("data", (d) => (b += d)); req.on("end", () => {
+      const fn = req.url.slice(5); db.calls.push(fn);
+      try { res.end(JSON.stringify({ ok: true, v: fns[fn](...JSON.parse(b)) })); } catch (e) { res.end(JSON.stringify({ ok: false, error: e.message })); }
+    });
+    return;
+  }
+  if (req.url.includes("/app.js")) { res.setHeader("Content-Type", "text/javascript"); return res.end(LISTEN_JS); }
+  res.setHeader("Content-Type", "text/html");
+  res.end(req.url.startsWith("/c/test") ? LISTEN_SHELL.replace("<!--@@SCRIPTS@@-->", () => `<script>${API}</script><script src="/static/${LISTEN_HASH}/app.js"></script>`) : "<p>Listening Map</p>");
+});
+await new Promise((r) => server.listen(0, "localhost", r));
+const url = `http://localhost:${server.address().port}/c/test`;
 const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
 const errors = [];
 const step = async (name, fn) => { process.stdout.write("  " + name + " ... "); await fn(); console.log("ok"); };
 
-async function open(q = "", { keepExample, ...opts } = {}) {
+async function open(hash = "#/ex/demo", opts = {}) {
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, acceptDownloads: true, ...opts });
   const page = await ctx.newPage();
-  page.on("pageerror", e => errors.push(e.message));
-  page.on("console", m => { if (m.type() === "error" && !/fonts\.g|youtube|ERR_|net::/.test(m.text())) errors.push(m.text()); });
-  await page.goto(url + q);
-  await page.waitForFunction(() => typeof S === "object" && S && document.querySelector(".sp"));
-  // The steps below are written against the demo track's analysis, whichever example the course opens with.
-  if (!keepExample) await page.evaluate(() => openExample("demo"));
+  page.on("pageerror", (e) => errors.push(e.message));
+  page.on("console", (m) => { if (m.type() === "error" && !/fonts\.g|youtube|ERR_|net::|favicon|status of 400/.test(m.text())) errors.push(m.text()); });
+  await page.goto(url + hash);
+  await page.waitForFunction((ed) => ed ? typeof S === "object" && S && document.querySelector(".sp") : document.querySelector("#start .card, .sp"), /ex\//.test(hash));
   return page;
 }
 // The time under a screen x on the timeline, so zooming can be checked to keep the pointer's moment in place.
 const timeAt = (page, x) => page.evaluate(x => (tl.scrollLeft + x - tl.getBoundingClientRect().left - gut()) / pps, x);
 const frame = page => page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
 
-console.log(`UI test: ${course}`);
+console.log("Listening Map UI test");
 const page = await open();
 
-await step("boots with the course's default theme and course name", async () => {
-  const cfg = await page.evaluate(() => CONFIG);
-  assert.equal(await page.evaluate(() => document.documentElement.dataset.skin), cfg.THEME);
-  assert.match(await page.textContent("#courseName"), new RegExp(cfg.COURSE));
-});
-
-await step("the course's example opens first, and Settings lists both examples", async () => {
-  const ep = await open("", { keepExample: true });
-  const want = (await ep.evaluate(() => CONFIG.EXAMPLE)) || "demo";
-  const s = await ep.evaluate(() => ({ title: S.meta.title, example: isExample(), levels: S.tiers.length, markers: S.markers.map(m => m.label) }));
-  if (want === "k545") {
-    assert.match(s.title, /K\. 545/);
-    assert.equal(s.levels, 3);
-    assert.ok(s.markers.includes("Recap in F"));
-    // Blocks on each level run end to end, in order, across the recording.
-    const ok = await ep.evaluate(() => S.tiers.every(t => t[0].start === 0 && Math.abs(t[t.length - 1].end - dur()) < 1e-6 && t.every((b, i) => !i || Math.abs(b.start - t[i - 1].end) < 1e-6 && b.end > b.start)));
-    assert.ok(ok, "each level covers the recording without gaps or overlaps");
-  }
-  assert.equal(s.example, true);
+await step("the Mozart example opens: three levels that cover the recording", async () => {
+  const ep = await open("#/ex/k545");
+  assert.match(await ep.evaluate(() => S.meta.title), /K\. 545/);
+  assert.equal(await ep.evaluate(() => S.tiers.length), 3);
+  assert.ok(await ep.evaluate(() => S.markers.some(m => m.label === "Recap in F")));
+  assert.ok(await ep.evaluate(() => S.tiers.every(t => t[0].start === 0 && Math.abs(t[t.length - 1].end - dur()) < 1e-6 && t.every((b, i) => !i || Math.abs(b.start - t[i - 1].end) < 1e-6 && b.end > b.start))), "no gaps or overlaps");
   await ep.click("#bMenu");
   assert.deepEqual(await ep.locator("#exampleList .mi").allTextContents(), ["Demo track (generated)", "Mozart, Piano Sonata K. 545, I"]);
   await ep.click("[data-ex=demo]");
-  assert.equal(await ep.evaluate(() => S.source.type), "demo");
+  await ep.waitForFunction(() => S.source.type === "demo");
   await ep.context().close();
 });
 
@@ -110,7 +135,7 @@ await step("Shift + wheel moves along the timeline", async () => {
 });
 
 await step("touchscreen two-finger pinch", async () => {
-  const tp = await open("", { hasTouch: true });
+  const tp = await open("#/ex/demo", { hasTouch: true });
   await tp.click("#zFit");
   const box = await tp.locator("#tl").boundingBox();
   // Start on a block: tapping one selects it and redraws before the browser sends touchstart.
@@ -126,11 +151,11 @@ await step("touchscreen two-finger pinch", async () => {
   await tp.context().close();
 });
 
-await step("header: Settings menu holds import, export, theme, and shortcuts", async () => {
+await step("header: Settings menu holds import, export, and shortcuts", async () => {
   assert.equal(await page.locator("#bReport").count(), 0, "no separate text report");
   assert.equal(await page.isVisible("#menu"), false);
   await page.click("#bMenu");
-  for (const id of ["#bImport", "#bExport", "#bLook", "#bKeys"]) assert.ok(await page.isVisible(id), id + " is in the menu");
+  for (const id of ["#bImport", "#bExport", "#bKeys"]) assert.ok(await page.isVisible(id), id + " is in the menu");
   await page.click("#bKeys");
   assert.ok(await page.isVisible("#keysPop .keys"));
   await page.click("#keysClose");
@@ -215,7 +240,7 @@ await step("J joins neighboring blocks selected with Shift + click", async () =>
 });
 
 await step("number keys pick an instrument; E and X mark entries at the playhead; S splits it", async () => {
-  await page.keyboard.press("4"); // Lead: plays 24–40 and 56–72
+  await page.keyboard.press("4"); // Lead: plays 24-40 and 56-72
   assert.equal(await page.evaluate(() => laneFocus === "inst" && S.instruments.find(i => i.id === activeInst).name), "Lead");
   const lead = () => page.evaluate(() => S.instruments.find(i => i.name === "Lead").spans.map(s => [s.start, s.end]));
   await seekTo(page, 44); await page.keyboard.press("e");
@@ -337,6 +362,12 @@ await step("C shows a big clock for the room", async () => {
   assert.equal(await page.isVisible("#bigClock"), false);
 });
 
+await step("export downloads the analysis", async () => {
+  await page.click("#bMenu");
+  const [dl] = await Promise.all([page.waitForEvent("download"), page.click("#bExport")]);
+  assert.match(dl.suggestedFilename(), /\.listening-map\.json$/);
+});
+
 await step("every theme applies, in light and dark", async () => {
   const looks = await page.evaluate(() => lookChoices().map(l => l.id));
   await page.click("#bMenu");
@@ -351,7 +382,7 @@ await step("every theme applies, in light and dark", async () => {
         bg: getComputedStyle(document.body).backgroundColor, acc: getComputedStyle(document.documentElement).getPropertyValue("--accent").trim() }));
       assert.equal(got.skin, id); assert.equal(got.theme, mode);
       seen.add(got.bg + got.acc);
-      await page.screenshot({ path: path.join(shots, `${course}-${id}-${mode}.png`), fullPage: true });
+      await page.screenshot({ path: path.join(shots, `editor-${id}-${mode}.png`), fullPage: true });
     }
   }
   assert.equal(seen.size, looks.length * 2, "each theme and mode looks different");
@@ -366,62 +397,177 @@ await step("the chosen theme is remembered on reload", async () => {
   assert.equal(await page.evaluate(() => document.documentElement.dataset.skin), "studio");
 });
 
-await step("instructor: submit, list, and open a submission from the Settings menu", async () => {
-  assert.equal(await page.locator("header .tools > #bSubmit, header .tools > #bSubs").count(), 0, "not in the header bar");
-  await page.click("#bMenu");
-  await page.waitForSelector("#bSubs:not([hidden])");
-  assert.ok(await page.isVisible("#bSubmit"));
-  await page.keyboard.press("Escape");
-  await page.evaluate(() => { S.source = { type: "file", name: "piece.mp3", duration: 80 }; S.meta.title = "Test piece"; });
-  await page.click("#bMenu"); await page.click("#bSubmit");
-  assert.match(await page.textContent("#subWhat"), /piece\.mp3 \(the file itself is not sent\)/);
-  await page.fill("#subName", "Ada Student");
-  await page.click("#subGo");
-  await page.waitForSelector("#subDone:not([hidden])");
-  assert.match(await page.textContent("#subDone"), /Your instructor has it/);
-  await page.click("#subCancel");
-  await page.click("#bMenu"); await page.click("#bSubs");
-  await page.waitForSelector("#subsList [data-sub]");
-  assert.match(await page.textContent("#subsList"), /Ada Student/);
-  await page.evaluate(() => { S.meta.title = "changed"; });
-  await page.click("#subsList [data-sub]");
-  await page.waitForFunction(() => S.meta.title === "Test piece");
-  assert.match(await page.textContent("#banner"), /Viewing Ada Student’s submission/);
-  await page.click("#subsBack");
-  assert.ok(await page.isVisible("#subsPanel"));
-  await page.click("#subsClose");
+// A map file made by the old tool, with fields this page has never heard of.
+const oldMap = { ...demoFile(), meta: { title: "Old tool map", composer: "Someone", student: "", notes: "Notes" }, tierNames: ["Phrases", "Sections"],
+  tiers: [[{ id: "a", start: 0, end: 30, label: "a", color: "teal", aux: false, elide: false, comment: "First" }, { id: "b", start: 30, end: 80, label: "b", color: "rose", texture: "dots", aux: true, elide: true, comment: "" }], [{ id: "c", start: 0, end: 80, label: "Verse", labelEnd: "to chorus", align: "right", color: "sky", aux: false, elide: false, comment: "" }]],
+  markers: [{ id: "m", time: 12, label: "PAC", kind: "cadence", color: "green", comment: "x" }], instruments: [{ id: "i", name: "Bass", color: "blue", spans: [{ id: "s", start: 5, end: 20, comment: "" }] }], extra: { keep: 1 } };
+await step("a map file from the old tool opens unchanged and saves to the account", async () => {
+  const p = await open("#/");
+  await p.screenshot({ path: path.join(shots, "start.png"), fullPage: true });
+  await p.setInputFiles("#fOpen", { name: "old.listening-map.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(oldMap)) });
+  await p.waitForFunction(() => document.querySelector("#saveState").textContent === "Saved", null, { timeout: 8000 });
+  const m = Object.values(db.maps)[0];
+  assert.deepEqual(JSON.parse(m.data), oldMap);
+  assert.match(await p.evaluate(() => location.hash), new RegExp("#/m/" + m.id));
+  // An edit saves by itself, and the map opens again as it was left.
+  await p.locator('.sp[data-tier="0"]').first().click();
+  await p.fill("#iLabel", "antecedent");
+  await p.waitForFunction(() => document.querySelector("#saveState").textContent === "Saved" && !dirty(), null, { timeout: 8000 });
+  assert.equal(JSON.parse(m.data).tiers[0][0].label, "antecedent");
+  await p.reload(); await p.waitForSelector(".sp");
+  assert.equal(await p.evaluate(() => S.tiers[0][0].label), "antecedent");
+  // A newer copy saved somewhere else is never overwritten.
+  m.rev++;
+  await p.locator('.sp[data-tier="0"]').first().click();
+  await p.fill("#iLabel", "mine");
+  await p.waitForSelector("#stReload", { timeout: 8000 });
+  assert.equal(JSON.parse(m.data).tiers[0][0].label, "antecedent");
+  await p.context().close();
 });
 
-await step("Question? Problem? Suggestion? sends feedback from the menu or the page foot", async () => {
-  await page.click("#bMenu");
-  await page.click("#bFeedback");
-  assert.ok(await page.isVisible("#fbPop"));
-  await page.selectOption("#fbKind", "Suggestion");
-  await page.fill("#fbText", "A bigger play button, please.");
-  await page.click("#fbGo");
-  await page.waitForSelector("#fbDone:not([hidden])");
-  await page.click("#fbCancel");
-  assert.ok(await page.isVisible("#bFeedback2"));
+await step("a different recording starts a new map without replacing the first", async () => {
+  const m = Object.values(db.maps)[0], before = m.data;
+  const p = await open("#/m/" + m.id);
+  await p.evaluate(() => startNew({ type: "file", name: "another.mp3", duration: 80 }));
+  await p.evaluate(() => saveNow());
+  assert.equal(m.data, before);
+  assert.equal(Object.keys(db.maps).length, 2);
+  await p.context().close();
 });
 
-await step("export downloads the analysis", async () => {
-  await page.click("#bMenu");
-  const [dl] = await Promise.all([page.waitForEvent("download"), page.click("#bExport")]);
-  assert.match(dl.suggestedFilename(), /\.listening-map\.json$/);
+await step("an example never saves", async () => {
+  const n = db.calls.filter((c) => c === "listenSave").length, p = await open("#/ex/demo");
+  await p.locator(".sp").first().click(); await p.fill("#iLabel", "zzz"); await p.waitForTimeout(3000);
+  assert.equal(db.calls.filter((c) => c === "listenSave").length, n);
+  await p.context().close();
 });
 
-await step("student view: Submit, no Submissions, and the demo can't be submitted", async () => {
-  const sp = await open("?as=student");
-  await sp.waitForSelector("#bSubmit:not([hidden])", { state: "attached" });
-  await sp.click("#bMenu");
-  assert.equal(await sp.isVisible("#bSubmit"), true);
-  assert.equal(await sp.isVisible("#bSubs"), false);
-  await sp.click("#bSubmit");
-  assert.equal(await sp.isDisabled("#subGo"), true, "the example analysis can't be sent");
-  assert.match(await sp.textContent("#subNote"), /example analysis/);
-  await sp.context().close();
+await step("links: what each site's address becomes, and what is refused", async () => {
+  const got = await page.evaluate(() => ["https:\/\/youtu.be/I_AX4R-d29o", "https:\/\/open.spotify.com/intl-de/track/4cOdK2wGLETKBW3PvgPWqT?si=x", "https:\/\/soundcloud.com/someone/a-track?utm=1", "https:\/\/x.org/a%20b.mp3", "https:\/\/open.spotify.com/album/4cOdK2wGLETKBW3PvgPWqT", "http:\/\/x.org/a.mp3", "https:\/\/music.apple.com/us/album/1", "javascript:alert(1)"].map(readLink));
+  assert.deepEqual(got, [{ type: "youtube", youtubeId: "I_AX4R-d29o" }, { type: "spotify", uri: "spotify:track:4cOdK2wGLETKBW3PvgPWqT" }, { type: "soundcloud", url: "https:\/\/soundcloud.com/someone/a-track" }, { type: "link", url: "https:\/\/x.org/a%20b.mp3" }, null, null, null, null]);
 });
 
-await browser.close();
+await step("a map begun on a Spotify preview grows to the whole track; a whole map keeps its length on a preview", async () => {
+  const p = await open("#/ex/demo");
+  const got = await p.evaluate(() => {
+    S = blankState({ type: "spotify", uri: "spotify:track:x", name: "x", duration: 29.7 }); splitTier(0, 10);
+    fitLength(200); const grown = [S.source.duration, S.tiers[0][0].end, S.tiers[0][1].end];
+    fitLength(29.7); return [...grown, S.source.duration, /preview/.test(document.querySelector("#banner").textContent)];
+  });
+  assert.deepEqual(got, [200, 10, 200, 200, true]);
+  await p.context().close();
+});
+
+await step("tapped beats: measures follow them, missed and double taps are repaired", async () => {
+  const p = await open("#/ex/demo");
+  const got = await p.evaluate(() => {
+    const steady = beatAt(1);
+    const fixed = tapsToBeats([1, 1.5, 1.55, 2, 3, 3.5, 4]);      // a double tap and a missed one
+    S.grid.beats = [2, 2.5, 3, 3.5, 4, 5, 6, 7, 8]; S.grid.bpb = 4; // twice as slow from m. 2
+    return { steady, fixed, bars: [mpos(2), mpos(3.9), mpos(4), mpos(6.2), mpos(8)], before: mpos(1), after: timeAt(12), back: [2, 2.7, 4.4, 7.9, 11].map((t) => +(timeAt(beatAt(t)) - t).toFixed(6)), snap: (S.grid.on = S.grid.snap = true, snapT(5.4)) };
+  });
+  assert.deepEqual(got, { steady: 2, fixed: [1, 1.5, 2, 2.5, 3, 3.5, 4], bars: ["m. 1 b. 1", "m. 1 b. 4", "m. 2 b. 1", "m. 2 b. 3", "m. 3 b. 1"], before: "pickup", after: 12, back: [0, 0, 0, 0, 0], snap: 5 });
+  await p.context().close();
+});
+
+await step("tap along for real, then type chords and melody; the engine checks them", async () => {
+  const p = await open("#/ex/demo");
+  await p.waitForFunction(() => P.kind === "audio" && P.audio.readyState > 2, null, { timeout: 30000 });
+  await p.evaluate(() => { S.harmony = undefined; delete S.grid.beats; S.grid.on = false; renderAll(); });
+  assert.match(await p.textContent("#harmBody"), /set the measures first/);
+  await p.click('#harm [data-h="tap"]');
+  await p.waitForFunction(() => P.playing());
+  for (let i = 0; i < 9; i++) { await p.keyboard.press("t"); await p.waitForTimeout(400); }
+  assert.match(await p.textContent("#tapPos"), /m\. 3 b\. 1/);
+  await p.click("#tapDone");
+  const g = await p.evaluate(() => S.grid);
+  assert.equal(g.beats.length, 9); assert.ok(g.bpm > 110 && g.bpm < 160, String(g.bpm));
+  const box = (row, m) => `#harm .bar[data-m="${m}"] input[data-row="${row}"]`;
+  await p.fill(box("chords", 1), "I V6/5"); await p.press(box("chords", 1), "Enter");
+  assert.equal(await p.evaluate(() => document.activeElement.parentNode.dataset.m), "2");
+  await p.keyboard.type("G: V7 VI");
+  assert.match(await p.textContent("#harmInfo"), /VI isn't a chord in G major/);
+  assert.equal(await p.getAttribute(box("chords", 2), "class"), "bad");
+  await p.fill(box("chords", 2), "G: V7 I"); await p.fill(box("melody", 1), "E D"); await p.fill(box("melody", 2), "F# G");
+  assert.match(await p.textContent("#harmInfo"), /F♯ is scale degree 7 in G major\. It is the third of V7/);
+  assert.deepEqual(await p.$$eval(".hev", (x) => x.map((e) => e.textContent)), ["I", "V6/5", "G: V7", "I", "E", "D", "F♯", "G"]);
+  await p.click('.hev[data-row="chords"] >> nth=1');
+  assert.match(await p.textContent("#harmInfo"), /V6\/5 in C major is G7\/B/);
+  await p.screenshot({ path: path.join(shots, "harmony.png"), fullPage: true });
+  await p.focus("#bFade"); await p.keyboard.press("Control+z");
+  assert.equal(await p.inputValue(box("melody", 2)), "");
+  await p.check("#present"); assert.equal(await p.isVisible("#harm"), false); assert.ok(await p.$(".hev"));
+  await p.context().close();
+});
+
+await step("an assignment: open a recording, edit, hand in", async () => {
+  const p = await open("#/a/G-1");
+  assert.match(await p.textContent("#asgCard"), /Map a song/);
+  await p.evaluate(() => startNew({ type: "file", name: "piece.mp3", duration: 80 }));
+  await p.evaluate(() => edit(() => { S.tiers[0][0].label = "Verse"; }));
+  await p.click("#bHand");
+  await p.waitForFunction(() => /Handed in/.test(document.querySelector("#asgCard").textContent));
+  assert.equal(await p.textContent("#bHand"), "Hand in again");
+  assert.equal(JSON.parse(Object.values(db.maps).find((m) => m.asg).handed).tiers[0][0].label, "Verse");
+  await p.context().close();
+});
+
+await step("a classmate's map can't be edited; others' comments show after posting", async () => {
+  db.comments.push({ id: "K-x", kind: "class", t: 40, body: "Nice cadence", at: 1, mine: false, name: "Ora Other" });
+  const p = await open("#/v/M-9");
+  assert.equal(await p.isVisible("#bSplit"), false);
+  await p.keyboard.press("s");
+  assert.equal(await p.evaluate(() => S.tiers[0].length), 1);
+  assert.match(await p.textContent("#pins"), /1 comment from others/);
+  assert.equal(await p.locator(".pin").count(), 0);
+  await p.evaluate(() => P.seek(12.5));
+  await p.fill("#pinText", "The bass enters here.");
+  await p.evaluate(() => P.seek(50)); // the comment stays at the moment typing began
+  await p.click("#pinForm [type=submit]");
+  await p.waitForFunction(() => document.querySelectorAll(".pin").length === 2);
+  assert.equal(db.comments.find((c) => c.mine).t, 12.5);
+  await p.click('.pinlist li[data-id="K-x"] .pintime');
+  assert.equal(await p.evaluate(() => P.t()), 40);
+  await p.screenshot({ path: path.join(shots, "class-map.png"), fullPage: true });
+  await p.context().close();
+});
+
+await step("grading: pinned comments, points, and the note", async () => {
+  const p = await open("#/g/M-9");
+  assert.equal(await p.textContent("#backLink"), "Grading");
+  await p.fill("#gPts", "8.5"); await p.fill("#gNote", "Good ear.");
+  await p.evaluate(() => P.seek(20));
+  await p.fill("#pinText", "Listen again: is this an IAC?");
+  await p.click("#pinForm [type=submit]");
+  await p.waitForSelector(".pin.grade");
+  assert.deepEqual([await p.inputValue("#gPts"), await p.inputValue("#gNote")], ["8.5", "Good ear."], "the grade typed so far stays");
+  await p.click('[data-a="grade"]');
+  await p.waitForFunction(() => /sent to Nexus/.test(document.querySelector("#gMsg").textContent));
+  assert.deepEqual([db.grade.score, db.grade.note], [8.5, "Good ear."]);
+  await p.screenshot({ path: path.join(shots, "grading.png"), fullPage: true });
+  await p.context().close();
+});
+
+await step("Question or problem? sends a note with the piece on screen", async () => {
+  const p = await open("#/ex/demo");
+  await p.click("#bMenu"); await p.click("#bFeedback");
+  await p.fill("#fbText", "The play button is stuck."); await p.click("#fbGo");
+  await p.waitForFunction(() => document.querySelector("#fbPop").hidden);
+  assert.deepEqual([db.note.kind, db.note.text], ["other", "Problem: The play button is stuck."]);
+  assert.match(db.note.page, /Listening Map.*Demo Track in C/);
+  await p.context().close();
+});
+
+await step("phone width: nothing runs off the side", async () => {
+  for (const h of ["#/", "#/ex/demo", "#/g/M-9"]) {
+    const p = await open(h, { viewport: { width: 375, height: 800 } });
+    const wide = await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1 ? "" : [...document.querySelectorAll("body *")].filter((e) => !e.closest(".tl") && e.getBoundingClientRect().right > innerWidth + 1).map((e) => e.tagName + "#" + e.id + "." + e.className).slice(0, 5).join(" "));
+    assert.equal(wide, "", h);
+    if (h === "#/") await p.screenshot({ path: path.join(shots, "start-phone.png"), fullPage: true });
+    await p.context().close();
+  }
+});
+
+await browser.close(); server.close();
 if (errors.length) { console.error("Page errors:\n  " + errors.join("\n  ")); process.exit(1); }
 console.log(`All passed. Screenshots in ${path.relative(root, shots)}/`);

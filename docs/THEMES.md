@@ -12,4 +12,4 @@ A theme is one CSS file in `src/client/themes/<id>.css` plus an entry in `LOOKS`
 ## Register it
 Add an entry to `LOOKS` in `src/client/looks.js`: `id` (the file name), `name`, `blurb`, `fonts` (the Google Fonts `family=` part of the URL), and `light`/`dark` swatches (five colors: page, panel, accent, second color, ink) for its card in the theme picker (Settings → Theme). The build stops if the list and the files don't match.
 
-Then name it in a course's `THEMES` (and `THEME` to make it the default), and run `npm test` and `npm run test:ui`. The browser test applies every theme in light and dark and saves screenshots to `dist/screens/`.
+Then include it in the allowed themes in `src/app/presets.ts`, and run `npm test` and `npm run test:ui`. The browser test applies every theme in light and dark and saves screenshots to `dist/listen-screens/`.

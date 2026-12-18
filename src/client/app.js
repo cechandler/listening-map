@@ -19,8 +19,6 @@ const MARKER_CHIPS = Array.isArray(CFG.MARKER_CHIPS) && CFG.MARKER_CHIPS.length 
 // Fill patterns for blocks and instrument entries, so they can be told apart by more than color.
 const TEXTURES = ['solid','stripes','dots','dashes','circles','lines','crosshatch','grid'];
 const EPS = 1e-6;
-// True when the page is served by a course's Apps Script web app (google.script.run is there).
-const IN_COURSE_FRAME = !!(window.google && google.script && google.script.run);
 // Labels this viewer used lately, offered under Recent. Kept on this device only.
 const RECENT_KEY = 'listeningmap.recent';
 function recentLabels(){ try { const r = JSON.parse(localStorage.getItem(RECENT_KEY) || '[]'); return Array.isArray(r) ? r.filter(x => typeof x === 'string').slice(0, 12) : []; } catch(e){ return []; } }
@@ -36,7 +34,7 @@ const mk = (start, end, label = '', color = 'slate', o = {}) => ({id: uid(), sta
 
 // The active lane takes Split, and Enter/Exit for instruments: a level (activeTier) or an instrument (activeInst).
 let laneFocus = 'tier', activeInst = null;
-let S, pps = 10, sel = null, activeTier = 0, presenting = false, peaks = null, undoStack = [], redoStack = [], pendingAudio = null, waveMsg = '';
+let S, pps = 10, sel = null, activeTier = 0, presenting = false, readonly = false, locked = false, peaks = null, undoStack = [], redoStack = [], pendingAudio = null, waveMsg = '';
 
 /* ---------- time helpers ---------- */
 const dur = () => S.source.duration || 1;
@@ -45,23 +43,23 @@ function beatLen(){ return 60 / (S.grid.bpm || 120); }
 function barLen(){ return beatLen() * (S.grid.bpb || 4); }
 function mpos(t){
   if (!S.grid.on) return '';
-  const rel = t - S.grid.offset;
-  if (rel < -EPS) return 'pickup';
-  const bi = Math.floor(rel / beatLen() + 1e-6);
+  const x = beatAt(t);
+  if (x < -1e-3) return 'pickup';
+  const bi = Math.floor(x + 1e-3);
   return 'm. ' + (Math.floor(bi / S.grid.bpb) + 1) + ' b. ' + (bi % S.grid.bpb + 1);
 }
-function mbar(t){ if (!S.grid.on) return ''; const rel = t - S.grid.offset; return rel < -EPS ? 'pickup' : 'm. ' + (Math.floor(rel / barLen() + 1e-6) + 1); }
+function mbar(t){ if (!S.grid.on) return ''; const x = beatAt(t); return x < -1e-3 ? 'pickup' : 'm. ' + (Math.floor((x + 1e-3) / (S.grid.bpb || 4)) + 1); }
 function snapT(t, ev){
-  if (S.grid.on && S.grid.snap && !(ev && ev.altKey)){ const b = beatLen(); t = S.grid.offset + Math.round((t - S.grid.offset) / b) * b; }
+  if (S.grid.on && S.grid.snap && !(ev && ev.altKey))t = timeAt(Math.round(beatAt(t)));
   return clamp(t, 0, dur());
 }
 
 /* ---------- history ---------- */
 const snapshot = () => JSON.stringify(S);
 function commit(prev){ undoStack.push(prev); if (undoStack.length > 300) undoStack.shift(); redoStack = []; }
-function edit(fn){ if (presenting) return; const prev = snapshot(); fn(); if (snapshot() !== prev) commit(prev); renderAll(); }
-function doUndo(){ if (!undoStack.length || presenting) return; redoStack.push(snapshot()); S = JSON.parse(undoStack.pop()); validateSel(); renderAll(); renderInfo(); }
-function doRedo(){ if (!redoStack.length || presenting) return; undoStack.push(snapshot()); S = JSON.parse(redoStack.pop()); validateSel(); renderAll(); renderInfo(); }
+function edit(fn){ if (locked) return; const prev = snapshot(); fn(); if (snapshot() !== prev) commit(prev); renderAll(); }
+function doUndo(){ if (!undoStack.length || locked) return; redoStack.push(snapshot()); S = JSON.parse(undoStack.pop()); validateSel(); renderAll(); renderInfo(); }
+function doRedo(){ if (!redoStack.length || locked) return; undoStack.push(snapshot()); S = JSON.parse(redoStack.pop()); validateSel(); renderAll(); renderInfo(); }
 function validateSel(){
   activeTier = clamp(activeTier, 0, S.tiers.length - 1);
   if (activeInst && !S.instruments.some(i => i.id === activeInst)){ activeInst = null; laneFocus = 'tier'; }
@@ -79,16 +77,19 @@ function validateSel(){
 
 /* ---------- player ---------- */
 const P = {
-  kind: null, audio: new Audio(), yt: null, ytReady: false, _t: 0,
-  t(){ if (this.kind === 'audio') return this.audio.currentTime || 0; if (this.kind === 'yt' && this.ytReady) return this.yt.getCurrentTime() || 0; return this._t; },
-  playing(){ if (this.kind === 'audio') return !this.audio.paused; if (this.kind === 'yt' && this.ytReady) return this.yt.getPlayerState() === 1; return false; },
-  play(){ if (this.kind === 'audio') this.audio.play().catch(() => toast('Playback could not start. Try pressing play again.')); else if (this.kind === 'yt' && this.ytReady) this.yt.playVideo(); else toast('Load audio to hear the piece.'); },
-  pause(){ if (this.kind === 'audio') this.audio.pause(); else if (this.kind === 'yt' && this.ytReady) this.yt.pauseVideo(); },
+  kind: null, audio: new Audio(), yt: null, remote: null, ytReady: false, _t: 0,
+  t(){ if (this.kind === 'audio') return this.audio.currentTime || 0; if (this.kind === 'yt' && this.ytReady) return this.ytT(); if (this.kind === 'remote') return this.remote.t(); return this._t; },
+  // YouTube reports its time only a few times a second. Between reports, the clock runs on, so taps land where they were made.
+  _yt: {v: -1, at: 0},
+  ytT(){ const v = this.yt.getCurrentTime() || 0, now = performance.now(), c = this._yt; if (v !== c.v){ c.v = v; c.at = now; } return this.yt.getPlayerState() === 1 ? v + Math.min(0.6, (now - c.at) / 1000) : v; },
+  playing(){ if (this.kind === 'audio') return !this.audio.paused; if (this.kind === 'yt' && this.ytReady) return this.yt.getPlayerState() === 1; return this.kind === 'remote' && this.remote.playing(); },
+  play(){ if (this.kind === 'audio') this.audio.play().catch(() => toast('Playback could not start. Try pressing play again.')); else if (this.kind === 'yt' && this.ytReady) this.yt.playVideo(); else if (this.kind === 'remote') this.remote.play(); else toast('Load the recording to hear the piece.'); },
+  pause(){ if (this.kind === 'audio') this.audio.pause(); else if (this.kind === 'yt' && this.ytReady) this.yt.pauseVideo(); else if (this.kind === 'remote') this.remote.pause(); },
   toggle(){ if (this.fading) return this.stopFade(); this.playing() ? this.pause() : this.play(); },
   // Volume from 0 to 1, for the audio element or the YouTube player (which counts 0 to 100).
   vol(v){
     if (v == null) return this.kind === 'audio' ? this.audio.volume : this.kind === 'yt' && this.ytReady ? this.yt.getVolume() / 100 : 1;
-    if (this.kind === 'audio') this.audio.volume = v; else if (this.kind === 'yt' && this.ytReady) this.yt.setVolume(Math.round(v * 100));
+    if (this.kind === 'audio') this.audio.volume = v; else if (this.kind === 'yt' && this.ytReady) this.yt.setVolume(Math.round(v * 100)); else if (this.kind === 'remote') this.remote.vol(v);
   },
   // F fades the playback out over a few seconds, pauses, then puts the volume back where it was, so an excerpt played
   // in class can end gently. Pressing F, Space, or play during the fade cancels it at full volume.
@@ -105,9 +106,9 @@ const P = {
     fadeShown(true);
   },
   stopFade(){ const f = this.fading; if (!f) return; clearInterval(f.timer); this.fading = null; this.vol(f.v0); fadeShown(false); },
-  seek(t){ t = clamp(t, 0, dur()); this._t = t; if (this.kind === 'audio') this.audio.currentTime = t; else if (this.kind === 'yt' && this.ytReady) this.yt.seekTo(t, true); },
+  seek(t){ t = clamp(t, 0, dur()); this._t = t; if (this.kind === 'audio') this.audio.currentTime = t; else if (this.kind === 'yt' && this.ytReady) this.yt.seekTo(t, true); else if (this.kind === 'remote') this.remote.seek(t); },
   useAudio(url){ this.stopFade(); this.stopYT(); this.kind = 'audio'; this.audio.src = url; this.audio.load(); },
-  stopYT(){ if (this.yt){ try { this.yt.destroy(); } catch(e){} this.yt = null; this.ytReady = false; $('#ytBox').hidden = true; $('#ytBox').innerHTML = '<div id="yt"></div>'; } },
+  stopYT(){ if (this.remote){ try { this.remote.destroy(); } catch(e){} this.remote = null; $('#ytBox').hidden = true; $('#ytBox').className = ''; $('#ytBox').innerHTML = '<div id="yt"></div>'; } if (this.yt){ try { this.yt.destroy(); } catch(e){} this.yt = null; this.ytReady = false; $('#ytBox').hidden = true; $('#ytBox').innerHTML = '<div id="yt"></div>'; } },
   none(){ this.stopFade(); this.stopYT(); this.audio.pause(); this.audio.removeAttribute('src'); this.kind = null; }
 };
 
@@ -193,7 +194,7 @@ const focusTier = k => { activeTier = k; laneFocus = 'tier'; };
 const focusInst = id => { activeInst = id; laneFocus = 'inst'; };
 // Splits the active lane at the playhead: the level or instrument of the region selected most recently.
 function cmdSplit(){
-  if (presenting) return;
+  if (locked) return;
   const t = snapT(P.t()); let r = null;
   const ins = laneFocus === 'inst' && S.instruments.find(i => i.id === activeInst);
   if (ins){
@@ -208,7 +209,7 @@ function cmdSplit(){
 }
 // J: join the selected neighboring blocks (or instrument entries) into one.
 function cmdJoinSel(){
-  if (presenting || !sel) return;
+  if (locked || !sel) return;
   if (sel.kind === 'span'){
     const sp = selSpans(), k = sel.tier, arr = S.tiers[k];
     if (sp.length < 2){ toast('Shift + click a neighboring block to select both, then press J.'); return; }
@@ -242,7 +243,7 @@ function laneInst(){
   return laneFocus === 'inst' ? S.instruments.find(i => i.id === activeInst) : null;
 }
 function cmdEnter(){
-  if (presenting) return;
+  if (locked) return;
   const ins = laneInst(); if (!ins){ toast(S.instruments.length ? 'Press 1 to ' + Math.min(9, S.instruments.length) + ' to pick a track, then E when it enters.' : 'Add a track first.'); return; }
   const t = snapT(P.t());
   if (ins.spans.some(s => t >= s.start && t < s.end)){ toast(ins.name + ' is already playing here.'); return; }
@@ -254,7 +255,7 @@ function cmdEnter(){
   toast(ins.name + ' enters at ' + fmt(t));
 }
 function cmdExit(){
-  if (presenting) return;
+  if (locked) return;
   const ins = laneInst(); if (!ins){ toast('Press 1 to 9 to pick a track, then X when it stops.'); return; }
   const t = snapT(P.t()), s = ins.spans.find(s => t > s.start && t <= s.end);
   if (!s){ toast(ins.name + ' is not playing at the playhead.'); return; }
@@ -286,7 +287,7 @@ function moveInst(id, dir){
   edit(() => { [S.instruments[i], S.instruments[j]] = [S.instruments[j], S.instruments[i]]; });
 }
 function cmdGroup(){
-  if (presenting) return;
+  if (locked) return;
   const sp = selSpans(); if (!sp.length){ toast('Select one or more adjacent blocks to group.'); return; }
   const k = sel.tier, arr = S.tiers[k];
   const idx = sp.map(s => arr.indexOf(s)).sort((a, b) => a - b);
@@ -315,13 +316,13 @@ function cmdJoin(dir){
   });
 }
 function cmdMarker(){
-  if (presenting) return;
+  if (locked) return;
   const t = snapT(P.t()); let m;
   edit(() => { m = {id: uid(), time: t, label: '', kind: 'cadence', comment: ''}; S.markers.push(m); S.markers.sort((a, b) => a.time - b.time); sel = {kind: 'marker', id: m.id}; });
   focusLabel();
 }
 function cmdDelete(dir){
-  if (presenting || !sel) return;
+  if (locked || !sel) return;
   if (sel.kind === 'span') return cmdJoin(dir);
   if (sel.kind === 'marker') return edit(() => { S.markers = S.markers.filter(m => m.id !== sel.id); sel = null; });
   if (sel.kind === 'ispan') return edit(() => { const i = S.instruments.find(i => i.id === sel.inst), ids = selIds(); i.spans = i.spans.filter(s => !ids.includes(s.id)); sel = {kind: 'inst', id: i.id}; });
@@ -351,7 +352,7 @@ function navSel(dx, dy, extend){
   renderAll();
 }
 let lastLabelBox = {};
-function focusLabel(){ requestAnimationFrame(() => { const el = $('#iLabel'); if (el && !presenting){ el.focus(); el.select(); } }); }
+function focusLabel(){ requestAnimationFrame(() => { const el = $('#iLabel'); if (el && !locked){ el.focus(); el.select(); } }); }
 
 /* ---------- rendering: timeline ---------- */
 const tl = $('#tl'), inner = $('#inner');
@@ -362,7 +363,7 @@ function ticks(){
     for (const n of [1, 2, 4, 8, 16, 32, 64]){ every = n; if (n * bl * pps >= 38) break; }
     const minor = bl * pps >= 10;
     for (let b = 0; ; b++){
-      const t = S.grid.offset + b * bl; if (t > dur() + EPS) break;
+      const t = timeAt(b * (S.grid.bpb || 4)); if (t > dur() + EPS) break;
       const x = t * pps;
       if (b % every === 0) h += `<i class="tk" style="left:${x}px"><b>${b + 1}</b></i>`;
       else if (minor) h += `<i class="tk min" style="left:${x}px"></i>`;
@@ -376,7 +377,7 @@ function ticks(){
 }
 function renderTimeline(){
   const W = Math.max(1, dur() * pps), g = gut();
-  const gridOn = S.grid.on && barLen() * pps >= 6;
+  const gridOn = S.grid.on && barLen() * pps >= 6 && !tappedBeats();
   inner.classList.toggle('gridbg', gridOn);
   if (gridOn){ inner.style.setProperty('--barpx', (barLen() * pps) + 'px'); inner.style.setProperty('--bar0', ((S.grid.offset % barLen()) * pps) + 'px'); }
   let h = `<div class="row r-ruler"><div class="lab">${S.grid.on ? 'Measure' : 'Time'}</div><div class="trk" data-k="ruler" style="width:${W}px">${ticks()}</div></div>`;
@@ -398,6 +399,7 @@ function renderTimeline(){
   }
   // The audio lane sits between levels (above) and instruments (below), so its label adds either one.
   h += `<div class="row r-wave"><div class="lab audiolab"><span class="lname">Audio</span><span class="addbtns edit-only"><button class="addb" data-k="addlevel" type="button" title="Add a section lane above the audio"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M6 10V2M2.5 5.5 6 2l3.5 3.5"/></svg>Section</button><button class="addb" data-k="addinst" type="button" title="Add a track below the audio"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M6 2v8M2.5 6.5 6 10l3.5-3.5"/></svg>Track</button></span></div><div class="trk" data-k="wave" style="width:${W}px"><canvas id="wv"></canvas>${!peaks && waveMsg ? `<span class="wavemsg" style="position:absolute">${esc(waveMsg)}</span>` : ''}</div></div>`;
+  h += harmonyLanes(W);
   S.instruments.forEach((ins, n) => {
     const isel = sel && sel.kind === 'inst' && sel.id === ins.id, act = laneFocus === 'inst' && activeInst === ins.id;
     h += `<div class="row r-inst${act ? ' act' : ''}"><div class="lab click${isel ? ' sel' : ''}" data-k="instlab" data-id="${ins.id}" title="${n < 9 ? 'Press ' + (n + 1) + ' to make this the active lane' : ''}"><span class="txkey c-${ins.color}"></span><span class="lname">${esc(ins.name)}</span>${n < 9 ? `<small>${n + 1}</small>` : ''}${moveBtns('inst', ins.id, n > 0, n < S.instruments.length - 1)}</div><div class="trk" data-k="itrk" data-id="${ins.id}" style="width:${W}px">`;
@@ -407,6 +409,9 @@ function renderTimeline(){
     }
     h += `</div></div>`;
   });
+  h += pinsLane(W);
+  // Tapped measures aren't all the same width, so each bar line is drawn on its own.
+  if (S.grid.on && tappedBeats() && barLen() * pps >= 6) for (let b = 0; ; b++){ const t = timeAt(b * (S.grid.bpb || 4)); if (t > dur() + EPS) break; h += `<i class="barline" style="left:${g + t * pps}px"></i>`; }
   for (const m of S.markers) h += `<div class="stem" style="left:${g + m.time * pps}px${mkTint(m)}"></div>`;
   h += `<div class="ph" id="ph"></div>`;
   keepTouched();
@@ -448,12 +453,13 @@ const styleRow = (name, html) => `<div class="srow"><span>${name}</span>${html}<
 function timesLine(a, b){ const bars = S.grid.on ? ` · ${mbar(a)} to ${mbar(b)}` : ''; return `${fmt(a)} to ${fmt(b)} · ${(b - a).toFixed(1)}s${bars}`; }
 function renderInspector(){
   const el = $('#insp');
+  if (!sel && locked){ el.innerHTML = `<div class="eyebrow">Inspector</div><h2>Nothing selected</h2><p class="note">Click a block, marker, or track entry to see its times and commentary.</p>`; return; }
   if (!sel){
     el.innerHTML = `<div class="eyebrow">Inspector</div><h2>Nothing selected</h2>
       <p class="note" style="max-width:60ch">Click a block, marker, or track entry to edit it. While listening, press <kbd>S</kbd> at each formal boundary to split the active section lane (<b>${esc(S.tierNames[activeTier] || 'Section ' + (activeTier + 1))}</b>), then select neighboring blocks and press <kbd>G</kbd> to group them into a larger unit on the section lane above.</p>`;
     return;
   }
-  if (presenting) return renderInspectorRO(el);
+  if (locked) return renderInspectorRO(el);
   if (sel.kind === 'span'){
     const sp = selSpans();
     if (sp.length > 1){
@@ -546,14 +552,14 @@ function renderInspectorRO(el){
 function bindField(el, apply){
   if (!el) return; let prev = null;
   el.addEventListener('focus', () => { prev = snapshot(); });
-  el.addEventListener('input', () => { if (presenting) return; apply(el.value); renderTimeline(); renderComments(); updateDocTitle(); updatePieceSummary(); });
+  el.addEventListener('input', () => { if (locked) return; apply(el.value); renderTimeline(); renderComments(); updateDocTitle(); updatePieceSummary(); });
   el.addEventListener('change', () => { if (prev && prev !== snapshot()) commit(prev); prev = snapshot(); });
 }
 $('#insp').addEventListener('click', e => {
   const b = e.target.closest('[data-act]'); if (!b) return;
   const a = b.dataset.act;
   if (a === 'playsel') return playFromSel();
-  if (presenting) return;
+  if (locked) return;
   if (a === 'color') return edit(() => {
     if (sel.kind === 'span') selSpans().forEach(s => s.color = b.dataset.c);
     else if (sel.kind === 'marker'){ const m = S.markers.find(m => m.id === sel.id); if (b.dataset.c) m.color = b.dataset.c; else delete m.color; }
@@ -621,7 +627,7 @@ function renderComments(){
   const el = $('#comments');
   el.innerHTML = out.length ? out.map(o => `<button class="cm" data-seek="${o.t}" style="--d:${o.depth}" type="button"><div class="cm-h">${cmHead(o)} <span class="meta">${esc(o.sub)}</span></div><div class="cm-b">${esc(o.body).replace(/\n/g, '<br>')}</div></button>`).join('')
     : cmFilter.size ? `<p class="note">No commentary in what is chosen above. Choose <b>All</b> to see everything.</p>`
-    : `<p class="note">No commentary yet. Select any block, marker, or track entry and write in its Commentary box. It collects here in formal order, larger sections first.</p>`;
+    : locked ? `<p class="note">No commentary on this map.</p>` : `<p class="note">No commentary yet. Select any block, marker, or track entry and write in its Commentary box. It collects here in formal order, larger sections first.</p>`;
   renderLive(P.t(), true);
 }
 /* ---------- present mode: commentary at the playhead ----------
@@ -675,52 +681,51 @@ $('#cmFilters').addEventListener('click', e => {
 });
 
 function renderInfo(){
-  const el = $('#pieceBody'), g = S.grid, ro = presenting ? ' disabled' : '';
+  const el = $('#pieceBody'), g = S.grid, ro = locked ? ' disabled' : '';
   el.innerHTML = `<div class="piecegrid">
     <div class="stack">
       <div class="row3">
         <label class="field"><span>Title</span><input type="text" id="mTitle" value="${esc(S.meta.title)}"${ro}></label>
         <label class="field"><span>Composer or artist</span><input type="text" id="mComposer" value="${esc(S.meta.composer)}"${ro}></label>
-        <label class="field"><span>Analyst (student name)</span><input type="text" id="mStudent" value="${esc(S.meta.student)}"${ro}></label>
       </div>
       <label class="field"><span>Overall notes</span><textarea id="mNotes" rows="2" placeholder="Summarize the form, e.g. verse and chorus form with a contrasting bridge."${ro}>${esc(S.meta.notes)}</textarea></label>
-      <div class="meta">Source: ${esc(S.source.type === 'youtube' ? 'YouTube ' + S.source.youtubeId : S.source.name)} · ${fmt(dur())}</div>
+      <div class="meta">Source: ${esc(sourceWords(S.source))} · ${fmt(dur())}</div>
     </div>
-    <div class="stack gridset"><div><div class="eyebrow">Measure grid</div><p class="note" style="margin:2px 0 0">Count in measures instead of seconds. Set the tempo and where m. 1 begins.</p></div>
+    <div class="stack gridset"><div><div class="eyebrow">Measure grid</div><p class="note" style="margin:2px 0 0">Count in measures instead of seconds. ${tappedBeats() ? `Set from ${tappedBeats().length} tapped beats, so measures follow the performance. Changing the tempo or the start goes back to a steady grid.` : 'Tap every beat to follow the performance, or set one steady tempo and where m. 1 begins.'}</p></div>
       <label class="toggle"><input type="checkbox" id="gOn"${g.on ? ' checked' : ''}${ro}> Show measures</label>
       <div class="row3">
         <label class="field"><span>Tempo (BPM)</span><input type="number" id="gBpm" min="20" max="320" step="0.1" value="${g.bpm}"${ro}></label>
         <label class="field"><span>Beats per measure</span><input type="number" id="gBpb" min="1" max="16" step="1" value="${g.bpb}"${ro}></label>
         <label class="field"><span>m. 1 starts at (sec)</span><input type="number" id="gOff" min="0" step="0.01" value="${g.offset}"${ro}></label>
       </div>
-      <div class="actions edit-only"><button class="btn sm" id="gTap" type="button">Tap tempo</button><button class="btn sm" id="gHere" type="button">Start m. 1 at playhead</button></div>
+      <div class="actions edit-only"><button class="btn sm" id="gBeats" type="button">Tap beats <kbd>T</kbd></button><button class="btn sm" id="gTap" type="button">Tap tempo</button><button class="btn sm" id="gHere" type="button">Start m. 1 at playhead</button></div>
     </div></div>`;
   updatePieceSummary();
-  if (presenting) return;
+  if (locked) return;
   bindField($('#mTitle'), v => { S.meta.title = v; });
   bindField($('#mComposer'), v => { S.meta.composer = v; });
-  bindField($('#mStudent'), v => { S.meta.student = v; });
   bindField($('#mNotes'), v => { S.meta.notes = v; });
   $('#gOn').onchange = e => edit(() => { S.grid.on = e.target.checked; });
-  const num = (id, key, lo, hi) => { const el = $(id); el.onchange = () => { const v = parseFloat(el.value); if (isFinite(v)) edit(() => { S.grid[key] = clamp(v, lo, hi); }); }; };
+  const num = (id, key, lo, hi) => { const el = $(id); el.onchange = () => { const v = parseFloat(el.value); if (isFinite(v)) edit(() => { S.grid[key] = clamp(v, lo, hi); if (key !== 'bpb') delete S.grid.beats; }); renderInfo(); }; };
   num('#gBpm', 'bpm', 20, 320); num('#gBpb', 'bpb', 1, 16); num('#gOff', 'offset', 0, dur());
-  $('#gHere').onclick = () => { edit(() => { S.grid.offset = +P.t().toFixed(2); S.grid.on = true; }); renderInfo(); };
+  $('#gHere').onclick = () => { edit(() => { S.grid.offset = +P.t().toFixed(2); S.grid.on = true; delete S.grid.beats; }); renderInfo(); };
+  $('#gBeats').onclick = startTapping;
   let taps = [];
   $('#gTap').onclick = () => {
     const now = performance.now(); if (taps.length && now - taps[taps.length - 1] > 2000) taps = [];
     taps.push(now); if (taps.length > 9) taps.shift();
-    if (taps.length >= 3){ const bpm = +(60000 / ((taps[taps.length - 1] - taps[0]) / (taps.length - 1))).toFixed(1); S.grid.bpm = bpm; $('#gBpm').value = bpm; renderTimeline(); }
+    if (taps.length >= 3){ const bpm = +(60000 / ((taps[taps.length - 1] - taps[0]) / (taps.length - 1))).toFixed(1); S.grid.bpm = bpm; delete S.grid.beats; $('#gBpm').value = bpm; renderTimeline(); }
     $('#gTap').textContent = taps.length < 3 ? 'Keep tapping…' : 'Tap tempo (' + S.grid.bpm + ')';
   };
 }
 // The collapsed panel still shows what the piece is and how the grid is set.
 function updatePieceSummary(){
   const g = S.grid;
-  $('#pieceSum').textContent = [[S.meta.title, S.meta.composer].filter(Boolean).join(', '), g.on ? `${g.bpm} BPM, ${g.bpb} beats per measure` : 'Measure grid off'].filter(Boolean).join(' · ');
+  $('#pieceSum').textContent = [[S.meta.title, S.meta.composer].filter(Boolean).join(', '), g.on ? `${tappedBeats() ? 'Tapped beats, about ' : ''}${g.bpm} BPM, ${g.bpb} beats per measure` : 'Measure grid off'].filter(Boolean).join(' · ');
 }
 
 function updateDocTitle(){ $('#docTitle').textContent = [S.meta.title, S.meta.composer].filter(Boolean).join(' · '); }
-function renderAll(){ validateSel(); renderTimeline(); renderInspector(); renderComments(); updateDocTitle(); updatePieceSummary(); $('#snap').checked = !!S.grid.snap; $('#bUndo').disabled = !undoStack.length; $('#bRedo').disabled = !redoStack.length; }
+function renderAll(){ validateSel(); renderTimeline(); renderHarmony(); renderInspector(); renderComments(); updateDocTitle(); updatePieceSummary(); $('#snap').checked = !!S.grid.snap; $('#bUndo').disabled = !undoStack.length; $('#bRedo').disabled = !redoStack.length; }
 
 /* ---------- pointer interaction ---------- */
 function tAt(ev){ return clamp((ev.clientX - inner.getBoundingClientRect().left - gut()) / pps, 0, dur()); }
@@ -746,7 +751,9 @@ inner.addEventListener('pointerdown', ev => {
   const el = ev.target.closest('[data-k]'); if (!el) return;
   const k = el.dataset.k;
   if (k === 'addinst' || k === 'addlevel' || k === 'mv') return;
-  if (k === 'ruler' || k === 'wave' || k === 'mktrk'){
+  if (k === 'pin'){ pickPin(el.dataset.id); return; }
+  if (k === 'hev'){ pickHarmony(el.dataset.row, +el.dataset.b, el.dataset.m); return; }
+  if (k === 'ruler' || k === 'wave' || k === 'mktrk' || k === 'pintrk' || k === 'harmtrk'){
     P.seek(tAt(ev)); placePH();
     return drag(ev, e => { P.seek(tAt(e)); placePH(); }, {scrub: true});
   }
@@ -762,12 +769,12 @@ inner.addEventListener('pointerdown', ev => {
   if (k === 'instlab'){ sel = {kind: 'inst', id: el.dataset.id}; focusInst(el.dataset.id); renderAll(); return; }
   if (k === 'mk'){
     sel = {kind: 'marker', id: el.dataset.id}; renderAll();
-    if (presenting) return;
+    if (locked) return;
     const m = S.markers.find(m => m.id === el.dataset.id);
     return drag(ev, e => { m.time = snapT(tAt(e), e); }, {end: () => S.markers.sort((a, b) => a.time - b.time)});
   }
   if (k === 'is' || k === 'ih') focusInst(el.dataset.inst);
-  if (presenting) { if (k === 'is'){ sel = {kind: 'ispan', inst: el.dataset.inst, id: el.dataset.id}; renderAll(); } return; }
+  if (locked) { if (k === 'is'){ sel = {kind: 'ispan', inst: el.dataset.inst, id: el.dataset.id}; renderAll(); } return; }
   if (k === 'bnd'){
     const arr = S.tiers[+el.dataset.tier], i = +el.dataset.i;
     return drag(ev, e => { const t = clamp(snapT(tAt(e), e), arr[i].start + 0.1, arr[i + 1].end - 0.1); arr[i].end = arr[i + 1].start = t; });
@@ -880,7 +887,8 @@ $('#bSplit').onclick = cmdSplit; $('#bGroup').onclick = cmdGroup; $('#bMark').on
 $('#bUndo').onclick = doUndo; $('#bRedo').onclick = doRedo; $('#bJoin').onclick = cmdJoinSel;
 // Name the modifier keys the way this computer does.
 const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent || '');
-if (IS_MAC){ document.querySelectorAll('.modk').forEach(k => k.textContent = '⌘'); document.querySelectorAll('.altk').forEach(k => k.textContent = '⌥ Option'); }
+function modKeys(el){ if (IS_MAC) el.querySelectorAll('.modk').forEach(k => k.textContent = '⌘'); }
+if (IS_MAC){ modKeys(document); document.querySelectorAll('.altk').forEach(k => k.textContent = '⌥ Option'); }
 $('#bRedo').title = IS_MAC ? 'Redo (⌘⇧Z)' : 'Redo (Ctrl+Y)';
 
 // The big clock: a large time readout for the room, so people can write down when things happen.
@@ -893,13 +901,15 @@ $('#bClock').onclick = () => setBigClock(!bigClock);
 $('#bcClose').onclick = () => setBigClock(false);
 try { if (localStorage.getItem('listeningmap.bigclock')) setBigClock(true); } catch(e){}
 $('#snap').onchange = e => edit(() => { S.grid.snap = e.target.checked; if (e.target.checked && !S.grid.on) toast('Snapping uses the measure grid. Turn it on under Piece and grid.'); });
-$('#present').onchange = e => { presenting = e.target.checked; document.body.classList.toggle('present', presenting); renderAll(); renderInfo(); };
+// locked: nothing can be changed, because the page is in Present mode or the map isn't the viewer's to change (readonly).
+function setLocked(){ locked = presenting || readonly; document.body.classList.toggle('present', presenting); document.body.classList.toggle('locked', locked); }
+$('#present').onchange = e => { presenting = e.target.checked; setLocked(); renderAll(); renderInfo(); renderPins(); };
 
 let wasPlaying = null;
 function loop(){
   if (!S){ requestAnimationFrame(loop); return; }
   const t = P.t(), playing = P.playing();
-  placePH(); renderLive(t);
+  placePH(); renderLive(t); followBars(t);
   const r = $('#readout'); const pos = mpos(t);
   r.innerHTML = fmt(t) + '<small>' + (pos || '&nbsp;') + '</small>';
   if (bigClock){ $('#bcTime').textContent = fmt(t); $('#bcPos').textContent = pos; }
@@ -913,6 +923,7 @@ function loop(){
 let focusVal = null;
 document.addEventListener('focusin', e => { focusVal = 'value' in e.target ? e.target.value : null; });
 document.addEventListener('keydown', e => {
+  if (!S || document.body.classList.contains('home')) return;
   const tag = (e.target.tagName || '').toLowerCase();
   const mod = e.ctrlKey || e.metaKey;
   if (tag === 'input' || tag === 'textarea' || tag === 'select'){
@@ -934,6 +945,7 @@ document.addEventListener('keydown', e => {
     case 'j': case 'J': cmdJoinSel(); break;
     case 'e': case 'E': cmdEnter(); break;
     case 'x': case 'X': cmdExit(); break;
+    case 't': case 'T': tapping ? tapNow() : startTapping(); break;
     case 'c': case 'C': setBigClock(!bigClock); break;
     case 'f': case 'F': P.fadeOut(); break;
     case '1': case '2': case '3': case '4': case '5': case '6': case '7': case '8': case '9': if (!e.shiftKey) pickInst(+e.key); break;
@@ -951,9 +963,9 @@ function blankState(src){
   return {app: 'listening-map', version: 1,
     meta: {title: (src.name || '').replace(/\.[^.]+$/, ''), composer: '', student: '', notes: ''},
     source: src, grid: {on: false, bpm: 120, bpb: 4, offset: 0, snap: false},
-    tierNames: ['Phrases'], tiers: [[mk(0, src.duration)]], markers: [], instruments: []};
+    tierNames: [TIER_NAMES[0]], tiers: [[mk(0, src.duration)]], markers: [], instruments: []};
 }
-function startNew(src){ S = blankState(src); undoStack = []; redoStack = []; sel = null; activeTier = 0; laneFocus = 'tier'; activeInst = null; cmFilter.clear(); hideBanner(); fit(); renderAll(); renderInfo(); tl.scrollLeft = 0; }
+function startNew(src){ if (!courseReplace()){ if (S) reloadSource(); return; } S = blankState(src); panelKey = ''; hSel = null; undoStack = []; redoStack = []; sel = null; activeTier = 0; laneFocus = 'tier'; activeInst = null; cmFilter.clear(); hideBanner(); fit(); renderAll(); renderInfo(); tl.scrollLeft = 0; courseOpened(null, true); }
 async function decodePeaks(arrayBuf){
   try { const ac = new (window.AudioContext || window.webkitAudioContext)(); const b = await ac.decodeAudioData(arrayBuf); ac.close && ac.close(); return {peaks: computePeaks(b), duration: b.duration}; }
   catch(e){ return null; }
@@ -978,16 +990,11 @@ async function attachAudioFile(f, fresh){
 const showYT = on => { $('#ytPop').hidden = !on; $('#bYT').setAttribute('aria-expanded', on); if (on) $('#ytUrl').focus(); };
 $('#bYT').onclick = () => showYT($('#ytPop').hidden);
 $('#ytCancel').onclick = () => showYT(false);
-$('#ytPop').onsubmit = e => {
-  e.preventDefault();
-  const id = ytId($('#ytUrl').value); if (!id){ toast('That does not look like a YouTube link.'); return; }
-  showYT(false); pendingAudio = null; hideBanner();
-  useYouTube(id, (d, title) => startNew({type: 'youtube', youtubeId: id, name: title || 'YouTube ' + id, duration: d || 1}));
-};
+$('#ytPop').onsubmit = e => { e.preventDefault(); const u = $('#ytUrl').value.trim(); if (startFromLink(u)) showYT(false); };
 $('#fOpen').onchange = async e => {
   const f = e.target.files[0]; e.target.value = ''; if (!f) return;
   let data; try { data = JSON.parse(await f.text()); } catch(err){ toast('That file is not a Listening Map analysis.'); return; }
-  openAnalysis(data, f.name);
+  if (courseReplace() && openAnalysis(data, f.name)) courseOpened(null, true);
 };
 // Opens an analysis object (from a file or a course submission). Returns false if it isn't one.
 function openAnalysis(data, label){
@@ -996,19 +1003,19 @@ function openAnalysis(data, label){
   // Before the right-end label had its own box, "align: right" moved the one label to the right end.
   for (const t of S.tiers) for (const b of t) if (b.align === 'right' && b.labelEnd == null){ b.labelEnd = b.label || ''; b.label = ''; }
   for (const i of S.instruments){ if (i.texture){ if (i.texture !== 'solid') (i.spans || []).forEach(s => { s.texture ||= i.texture; }); delete i.texture; } } S.tierNames ||= []; S.grid ||= {on: false, bpm: 120, bpb: 4, offset: 0, snap: false}; S.meta ||= {title: '', composer: '', student: '', notes: ''};
+  panelKey = ''; hSel = null; stopTapping(false);
   undoStack = []; redoStack = []; sel = null; activeTier = 0; laneFocus = 'tier'; activeInst = null; peaks = null; cmFilter.clear(); P.none(); P._t = 0;
-  if (S.source.type === 'youtube'){ waveMsg = 'No waveform for YouTube sources'; hideBanner(); useYouTube(S.source.youtubeId); }
+  if (LINK_TYPES.includes(S.source.type)){ hideBanner(); reloadSource(); }
   else if (S.source.type === 'demo'){ hideBanner(); loadDemoAudio(); }
-  else { pendingAudio = S.source.name; waveMsg = 'Audio not loaded'; showBanner(`This analysis was made with <b>${esc(S.source.name)}</b>. Load that file to hear it. <label class="btn sm" for="fAudio">Choose audio file</label>`); }
+  else { pendingAudio = S.source.name; waveMsg = 'Audio not loaded'; showBanner(`<span>This map was made with <b>${esc(S.source.name)}</b>. Load that file to hear it.</span> <label class="btn sm" for="fAudio">Choose audio file</label>`); }
   fit(); renderAll(); renderInfo(); tl.scrollLeft = 0;
-  toast('Opened ' + (S.meta.student ? S.meta.student + '’s analysis' : label));
+  if (label) toast('Opened ' + label);
   return true;
 }
 
 function slug(s){ return String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40); }
 function baseName(){ return [slug(S.meta.title) || 'analysis', slug(S.meta.student)].filter(Boolean).join('_'); }
-// Downloads a file. Inside a course site (the Apps Script frame) some browsers block downloads without saying so,
-// so the banner also offers the text to copy.
+const IN_COURSE_FRAME = window.self !== window.top;
 function offerFile(name, text){
   try {
     const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], {type: 'text/plain'})); a.download = name;
@@ -1029,7 +1036,7 @@ $('#copyGo').onclick = async () => {
   try { await navigator.clipboard.writeText(t.value); toast('Copied.'); } catch(e){ try { document.execCommand('copy'); toast('Copied.'); } catch(e2){ toast('Select the text and copy it.'); } }
 };
 $('#copyClose').onclick = () => { const d = $('#copyBox'); if (d.close) d.close(); else d.removeAttribute('open'); };
-$('#bExport').onclick = () => offerFile(baseName() + '.listening-map.json', JSON.stringify(S, null, 2));
+$('#bExport').onclick = () => S && offerFile(baseName() + '.listening-map.json', JSON.stringify(S, null, 2));
 // Whether the Piece and grid panel is folded is kept on this device.
 try { if (localStorage.getItem('listeningmap.piece') === 'closed') $('#piece').open = false; } catch(e){}
 $('#piece').addEventListener('toggle', () => { try { localStorage.setItem('listeningmap.piece', $('#piece').open ? 'open' : 'closed'); } catch(e){} });
@@ -1125,6 +1132,7 @@ function demoState(){
     meta: {title: 'Demo Track in C', composer: 'Generated in the browser', student: 'Example analysis', notes: 'Verse and chorus form in two rotations, framed by an auxiliary intro and outro. Choruses add drums on every beat, a backbeat, and an arpeggiated lead.'},
     source: {type: 'demo', name: 'Demo track (generated)', duration: 80},
     grid: {on: true, bpm: 120, bpb: 4, offset: 0, snap: true},
+    harmony: {key: {L: 0, a: 0, mode: 'major'}, melody: [], chords: ['', ...['I vi IV V', 'I vi IV V I vi ii V', 'IV V I vi IV V I .', 'I vi IV V I vi ii V', 'IV V I vi IV V I .', 'IV V I .'].flatMap(s => s.split(' '))]},
     tierNames: ['Phrases', 'Sections'],
     tiers: [
       [s(0, 8, 'Intro', 'sky', {aux: true}), s(8, 16, 'a', 'teal'), s(16, 24, 'a′', 'teal', {comment: 'Same opening as a, but IV is replaced by ii so the phrase leans harder into V.'}), s(24, 32, 'c', 'amber'), s(32, 40, 'c′', 'amber', {comment: 'Ends on the tonic: the first real arrival of the song.'}),
@@ -1177,23 +1185,23 @@ function k545State(){
     const s = (lvl, a, b, label, color, o = {}) => tiers[lvl].push(mk(t(a), t(b + 1), label, color, again ? {...o, comment: ''} : o));
     const mark = (m, label, kind, comment, o = {}) => markers.push({id: uid(), time: t(m), label, kind, comment: again ? '' : comment, ...o});
     if (p.part === 'expo'){
-      s(0, 1, 4, 'P', 'teal', {comment: 'mm. 1–4. The primary theme in C: a singing right hand over an Alberti bass.'});
-      s(0, 5, 12, 'TR', 'amber', {comment: 'mm. 5–12. Sixteenth-note scales descend in sequence, then broken chords push toward D major, the dominant of G.'});
+      s(0, 1, 4, 'P', 'teal', {comment: 'mm. 1 to 4. The primary theme in C: a singing right hand over an Alberti bass.'});
+      s(0, 5, 12, 'TR', 'amber', {comment: 'mm. 5 to 12. Sixteenth-note scales descend in sequence, then broken chords push toward D major, the dominant of G.'});
       s(0, 13, 13, 'Lead-in', 'slate', {aux: true, comment: 'm. 13. One bar of accompaniment over the dominant of G before the new theme enters.'});
-      s(0, 14, 25, 'S', 'rose', {comment: 'mm. 14–25. The secondary theme, in G major, the dominant.'});
-      s(0, 26, 28, 'Codetta', 'sky', {comment: 'mm. 26–28. Closing gestures that confirm G.'});
-      s(1, 1, 28, again ? 'Exposition (repeat)' : 'Exposition', 'teal', {texture: again ? 'stripes' : 'solid', comment: 'mm. 1–28. Moves from C to G, the dominant.'});
+      s(0, 14, 25, 'S', 'rose', {comment: 'mm. 14 to 25. The secondary theme, in G major, the dominant.'});
+      s(0, 26, 28, 'Codetta', 'sky', {comment: 'mm. 26 to 28. Closing gestures that confirm G.'});
+      s(1, 1, 28, again ? 'Exposition (repeat)' : 'Exposition', 'teal', {texture: again ? 'stripes' : 'solid', comment: 'mm. 1 to 28. Moves from C to G, the dominant.'});
       mark(12, 'HC', 'cadence', 'm. 12. The transition stops on a D major chord, the dominant of G: the medial caesura.');
       mark(26, 'PAC', 'cadence', 'm. 26. The perfect authentic cadence in G that closes the secondary theme.');
     } else {
-      s(0, 29, 41, 'Dev', 'violet', {comment: 'mm. 29–41. Begins in G minor and moves through minor keys, then turns toward F.'});
-      s(0, 42, 45, 'P', 'teal', {comment: 'mm. 42–45. The primary theme returns in F major, the subdominant, not in C.'});
-      s(0, 46, 57, 'TR', 'amber', {comment: 'mm. 46–57. Four bars longer than in the exposition. The added music turns the harmony back toward C, so the transition can stop on G, the dominant of C.'});
+      s(0, 29, 41, 'Dev', 'violet', {comment: 'mm. 29 to 41. Begins in G minor and moves through minor keys, then turns toward F.'});
+      s(0, 42, 45, 'P', 'teal', {comment: 'mm. 42 to 45. The primary theme returns in F major, the subdominant, not in C.'});
+      s(0, 46, 57, 'TR', 'amber', {comment: 'mm. 46 to 57. Four bars longer than in the exposition. The added music turns the harmony back toward C, so the transition can stop on G, the dominant of C.'});
       s(0, 58, 58, 'Lead-in', 'slate', {aux: true});
-      s(0, 59, 70, 'S', 'rose', {comment: 'mm. 59–70. The secondary theme, now in C, the tonic.'});
+      s(0, 59, 70, 'S', 'rose', {comment: 'mm. 59 to 70. The secondary theme, now in C, the tonic.'});
       s(0, 71, 73, 'Codetta', 'sky');
       s(1, 29, 41, again ? 'Development (repeat)' : 'Development', 'violet', {texture: again ? 'stripes' : 'solid'});
-      s(1, 42, 73, again ? 'Recapitulation (repeat)' : 'Recapitulation', 'rose', {texture: again ? 'stripes' : 'solid', comment: 'mm. 42–73. Everything after the transition returns in C.'});
+      s(1, 42, 73, again ? 'Recapitulation (repeat)' : 'Recapitulation', 'rose', {texture: again ? 'stripes' : 'solid', comment: 'mm. 42 to 73. Everything after the transition returns in C.'});
       mark(29, 'to g', 'modulation', 'm. 29. The development opens in G minor, the minor dominant.');
       mark(42, 'Recap in F', 'modulation', 'm. 42. The subdominant recapitulation: Mozart brings the opening back in F. The transition is extended so the music still reaches C for the secondary theme.', {color: 'rose'});
       mark(57, 'HC', 'cadence', 'm. 57. The transition stops on G, the dominant of C.');
@@ -1218,33 +1226,31 @@ function k545State(){
     tierNames: ['Themes', 'Sections', 'Large form'], tiers, markers, instruments: []};
 }
 
-// The examples a viewer can open from Settings. The course file's EXAMPLE picks the one shown first.
+// The examples a viewer can open from Settings. The course's EXAMPLE picks the one shown first.
 const EXAMPLES = {
-  demo: {name: 'Demo track (generated)', ready: () => true, banner: 'You are looking at an example analysis of a short generated track. Press play to listen, then open your own audio or a YouTube link to start a new analysis.'},
-  k545: {name: 'Mozart, Piano Sonata K. 545, I', ready: () => !!K545_TIMES, banner: 'You are looking at an example analysis of Mozart’s Piano Sonata in C, K. 545, first movement. Press play to listen, then open your own audio or a YouTube link to start a new analysis.'}
+  demo: {name: 'Demo track (generated)', ready: () => true, banner: 'You are looking at an example analysis of a short generated track. Press play to listen, then start a map of your own from Maps. Changes to an example aren’t saved.'},
+  k545: {name: 'Mozart, Piano Sonata K. 545, I', ready: () => !!K545_TIMES, banner: 'You are looking at an example analysis of Mozart’s Piano Sonata in C, K. 545, first movement. Press play to listen, then start a map of your own from Maps. Changes to an example aren’t saved.'}
 };
-function openExample(id, welcome){
+function openExample(id){
   P.none();
   const ex = EXAMPLES[id] && EXAMPLES[id].ready() ? id : 'demo';
   S = ex === 'demo' ? demoState() : k545State();
   undoStack = []; redoStack = []; sel = null; activeTier = 0; laneFocus = 'tier'; activeInst = null; pendingAudio = null; peaks = null; cmFilter.clear(); P._t = 0;
-  fit(); renderAll(); renderInfo(); tl.scrollLeft = 0;
+  fit(); renderAll(); renderInfo(); tl.scrollLeft = 0; courseOpened(null, false);
   if (ex === 'demo') loadDemoAudio(); else useYouTube(S.source.youtubeId);
-  showBanner(esc(welcome && CFG.WELCOME || EXAMPLES[ex].banner));
+  showBanner(esc(EXAMPLES[ex].banner));
 }
 // The example analyses can't be submitted; students start their own.
 const isExample = () => S.source.type === 'demo' || !!S.source.example;
-const exItems = Object.entries(EXAMPLES).filter(([, e]) => e.ready());
+const exItems = Object.entries(EXAMPLES).filter(([, e]) => e.ready()).sort(([a],[b]) => Number(b === CFG.EXAMPLE) - Number(a === CFG.EXAMPLE));
 $('#exampleItems').hidden = exItems.length < 2;
 $('#exampleList').innerHTML = exItems.map(([id, e]) => `<button class="mi" type="button" role="menuitem" data-ex="${id}">${esc(e.name)}</button>`).join('');
-$('#exampleList').onclick = e => { const b = e.target.closest('[data-ex]'); if (b) openExample(b.dataset.ex); };
+$('#exampleList').onclick = e => { const b = e.target.closest('[data-ex]'); if (b) goRoute('ex/' + b.dataset.ex); };
 
 /* ---------- boot ---------- */
-$('#courseName').textContent = CFG.COURSE || '';
+wireHarmony();
 requestAnimationFrame(loop);
-openExample(CFG.EXAMPLE || 'demo', true);
-let rz; addEventListener('resize', () => { clearTimeout(rz); rz = setTimeout(renderTimeline, 120); });
-// A new look changes the waveform color and may change the label gutter, so redraw the timeline.
+let rz; addEventListener('resize', () => { clearTimeout(rz); rz = setTimeout(() => { if (S) renderTimeline(); }, 120); });
 onLookChange = () => { if (S) renderTimeline(); };
 initLookPicker();
 initCourse();

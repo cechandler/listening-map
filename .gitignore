@@ -1,3 +1,6 @@
 node_modules/
 dist/
-.clasprc.json
+.dev.vars
+.wrangler/
+src/gen/
+.DS_Store

@@ -1,0 +1,38 @@
+{
+  // Listening Map LTI gateway. The test copy: deployed by .github/workflows/deploy-test.yml whenever main changes.
+  // The D1 id is filled in by scripts/ensure-d1.mjs at deploy time; keep the placeholder in git.
+  "name": "listening-map-test",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "observability": { "enabled": true },
+  "dev": { "port": 5140 },
+  // Variables set in the Cloudflare dashboard (ACCESS_TEAM_DOMAIN, ACCESS_AUD, ADMIN_EMAILS for /admin) survive deploys.
+  // Never set DEV_LOGIN here.
+  "keep_vars": true,
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "listening-map-test",
+      "database_id": "__D1_ID__",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "env": {
+    "production": {
+      "name": "listening-map",
+      "workers_dev": true,
+      "observability": { "enabled": true },
+      "vars": { "TOOL_ENV": "production" },
+      "d1_databases": [
+        {
+          "binding": "DB",
+          "database_name": "listening-map",
+          "database_id": "__D1_ID_PROD__",
+          "migrations_dir": "migrations"
+        }
+      ]
+    }
+  }
+}

@@ -1,47 +1,41 @@
 <!doctype html>
 <html lang="en">
 <head>
-<base target="_top">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Listening Map</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<!--@@HEAD@@-->
+
 <style>
 /*@@STYLES@@*/
 </style>
 </head>
-<body>
+<body class="home">
 
 <div class="app">
   <header class="top">
-    <div class="brand"><h1>Listening Map</h1><span class="course" id="courseName"></span><span class="doc" id="docTitle"></span><span class="presentpill">Presentation</span></div>
+    <div class="brand"><a class="backlink" id="backLink" href="#">Start</a><h1>Listening Map</h1><span class="doc" id="docTitle"></span><span class="presentpill">Presentation</span></div>
     <div class="tools">
-      <label class="toggle"><input type="checkbox" id="present"> Present</label>
+      <span class="savestate" id="saveState" role="status"></span>
+      <button class="btn pri" id="bHand" type="button" hidden>Hand in</button>
+      <button class="btn" id="bPublish" type="button" hidden>Publish to the class</button>
+      <a class="btn" id="consoleLink" hidden>Instructor console</a>
+      <a class="btn" id="bMaps" href="#/">Maps</a>
+      <label class="toggle maponly"><input type="checkbox" id="present"> Present</label>
       <div class="menuwrap">
         <button class="btn" id="bMenu" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="menu"><svg class="burger" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 3.5h12M2 8h12M2 12.5h12"/></svg>Settings</button>
         <div class="menu" id="menu" role="menu" hidden>
-          <div class="mgroup" id="courseItems" hidden>
-            <div class="mlabel" id="courseLabel">Course</div>
-            <button class="mi" id="bSubmit" type="button" role="menuitem" hidden>Submit to your instructor…</button>
-            <button class="mi" id="bSubs" type="button" role="menuitem" hidden>Student submissions</button>
-            <hr>
-          </div>
           <div class="mgroup" id="exampleItems" hidden>
             <div class="mlabel">Examples</div>
             <div class="mgroup" id="exampleList"></div>
             <hr>
           </div>
-          <button class="mi" id="bImport" type="button" role="menuitem">Import analysis…</button>
+          <button class="mi" id="bImport" type="button" role="menuitem">Import a map file…</button>
           <input type="file" id="fOpen" accept=".json,application/json" hidden>
-          <button class="mi" id="bExport" type="button" role="menuitem">Export analysis</button>
+          <button class="mi" id="bExport" type="button" role="menuitem">Export this map</button>
           <hr>
           <button class="mi" id="bLook" type="button" role="menuitem" aria-expanded="false" aria-controls="lookPop">Theme and light or dark</button>
+          <button class="mi" id="bFeedback" type="button" role="menuitem">Question or problem?</button>
           <button class="mi" id="bKeys" type="button" role="menuitem" aria-expanded="false" aria-controls="keysPop">Keyboard shortcuts</button>
-          <div class="mgroup" id="fbItems" hidden>
-            <hr>
-            <button class="mi" id="bFeedback" type="button" role="menuitem">Question? Problem? Suggestion?</button>
-          </div>
         </div>
       </div>
     </div>
@@ -82,6 +76,10 @@
       <tr><td><kbd>1</kbd> to <kbd>9</kbd></td><td>Make that track the active lane (numbered beside each name)</td></tr>
       <tr><td><kbd>E</kbd></td><td>The active track enters at the playhead</td></tr>
       <tr><td><kbd>X</kbd></td><td>The active track exits at the playhead</td></tr>
+      <tr><th colspan="2">Beats, chords, and melody</th></tr>
+      <tr><td><kbd>T</kbd></td><td>Tap beats: press once to start, then on every beat from beat 1 of measure 1</td></tr>
+      <tr><td><kbd>Enter</kbd></td><td>In a chord or melody box, go to the next measure; add <kbd>Shift</kbd> for the one before</td></tr>
+      <tr><td><kbd class="modk">Ctrl</kbd> <kbd>Enter</kbd></td><td>In a chord or melody box, play from that measure</td></tr>
       <tr><th colspan="2">Editing and view</th></tr>
       <tr><td><kbd class="modk">Ctrl</kbd> <kbd>Z</kbd></td><td>Undo (also from a text box once its typing is undone)</td></tr>
       <tr><td><kbd class="modk">Ctrl</kbd> <kbd>Shift</kbd> <kbd>Z</kbd> or <kbd class="modk">Ctrl</kbd> <kbd>Y</kbd></td><td>Redo</td></tr>
@@ -93,49 +91,19 @@
     </table>
   </section>
 
-  <form class="pop submit" id="submitPop" hidden>
-    <div class="lookhead"><div><div class="eyebrow">Submit to <span id="subCourse"></span></div><h2 id="subHead">Hand in this analysis</h2></div>
-      <button class="btn sm" type="button" id="subCancel">Cancel</button>
-    </div>
-    <div class="subform" id="subForm">
-      <div class="row2">
-        <label class="field" id="subAsgWrap"><span>Assignment</span><select id="subAsg"></select></label>
-        <label class="field"><span>Your name (saved in the analysis)</span><input type="text" id="subName" autocomplete="name"></label>
-      </div>
-      <div class="subwhat" id="subWhat"></div>
-      <p class="note" id="subNote"></p>
-      <div class="actions"><button class="btn pri" type="submit" id="subGo">Submit</button></div>
-    </div>
-    <div class="subdone" id="subDone" hidden></div>
-    <div class="note" id="subMine"></div>
-  </form>
-
+  <main class="start" id="start" hidden></main>
+  <section class="card asgcard" id="asgCard" hidden aria-label="Assignment"></section>
   <form class="pop submit" id="fbPop" hidden>
-    <div class="lookhead"><div><div class="eyebrow">Feedback</div><h2>Question? Problem? Suggestion?</h2></div>
-      <button class="btn sm" type="button" id="fbCancel">Cancel</button>
-    </div>
-    <div class="subform" id="fbForm">
-      <label class="field" style="max-width:220px"><span>This is a</span><select id="fbKind"><option>Question</option><option>Problem</option><option>Suggestion</option></select></label>
-      <label class="field"><span>Message</span><textarea id="fbText" rows="5" placeholder="What were you trying to do, and what happened? Or what would make the Listening Map better?"></textarea></label>
-      <p class="note" id="fbNote"></p>
-      <div class="actions"><button class="btn pri" type="submit" id="fbGo">Send</button></div>
-    </div>
-    <div class="subdone" id="fbDone" hidden></div>
+    <div class="lookhead"><div><h2>Question or problem?</h2></div><button class="btn sm" type="button" id="fbCancel">Cancel</button></div>
+    <label class="field" style="max-width:220px"><span>This is a</span><select id="fbKind"><option>Problem</option><option>Question</option><option>Suggestion</option></select></label>
+    <label class="field"><span>Message to your instructor</span><textarea id="fbText" rows="4" maxlength="980" placeholder="What were you trying to do, and what happened?"></textarea></label>
+    <div class="actions"><button class="btn pri" type="submit" id="fbGo">Send</button></div>
   </form>
-
-  <section class="card subs" id="subsPanel" hidden aria-label="Student submissions">
-    <div class="lookhead"><div><div class="eyebrow">Instructor</div><h2>Student submissions</h2></div>
-      <label class="field" style="min-width:200px"><span>Assignment</span><select id="subsFilter"></select></label>
-      <button class="btn sm" type="button" id="subsRefresh">Refresh</button>
-      <button class="btn sm" type="button" id="subsClose">Close</button>
-    </div>
-    <p class="note" style="margin:0">Newest first. <b>Open</b> puts a student's analysis on the timeline in place of what is there now, so export your own work first. Audio files are not submitted: load your copy of the recording to listen along.</p>
-    <div id="subsList"></div>
-  </section>
 
   <div class="banner" id="banner" hidden></div>
 
   <div class="media"><div id="ytBox" hidden><div id="yt"></div></div></div>
+  <div class="editor" id="editor">
 
   <details class="card piece" id="piece" open>
     <summary><span class="eyebrow">Piece and grid</span><span class="meta" id="pieceSum"></span></summary>
@@ -177,15 +145,22 @@
     <div class="grp edit-only src"><span class="lbl">Source</span>
       <label class="btn sm" for="fAudio">Open audio</label>
       <input type="file" id="fAudio" accept="audio/*,video/mp4" hidden>
-      <button class="btn sm" id="bYT" type="button" aria-expanded="false" aria-controls="ytPop">YouTube link</button>
+      <button class="btn sm" id="bYT" type="button" aria-expanded="false" aria-controls="ytPop">Web link</button>
     </div>
   </section>
 
+  <section class="tapbar" id="tapBar" hidden aria-label="Tap beats">
+    <button class="btn pri taphit" type="button" id="tapHit">Tap each beat <kbd>T</kbd></button>
+    <div class="tappos" id="tapPos" role="status"></div>
+    <button class="btn" type="button" id="tapDone">Done</button><button class="btn" type="button" id="tapCancel">Cancel</button>
+    <p class="note">Start on beat 1 of measure 1 and tap with every beat. If you stop early, the last tempo carries on. A missed tap is filled in.</p>
+  </section>
+
   <form class="pop" id="ytPop" hidden>
-    <input type="text" id="ytUrl" placeholder="Paste a YouTube link, e.g. https://youtu.be/…" autocomplete="off">
-    <button class="btn pri" type="submit">Load video</button>
+    <input type="text" id="ytUrl" aria-label="Web link to the recording" placeholder="Paste a YouTube, Spotify, SoundCloud, or audio file link" autocomplete="off">
+    <button class="btn pri" type="submit">Load recording</button>
     <button class="btn" type="button" id="ytCancel">Cancel</button>
-    <span class="note" style="flex-basis:100%">Starts a new analysis timed to the video. Save your current work first.</span>
+    <span class="note" style="flex-basis:100%">Starts a new map timed to this recording.</span>
   </form>
 
   <div class="tl" id="tl"><div class="tl-inner" id="inner"></div></div>
@@ -195,15 +170,22 @@
   </section>
   <p class="note tlhint">Pinch on a trackpad or touchscreen, or hold <kbd class="modk">Ctrl</kbd> and scroll, to zoom around the pointer. <kbd>Shift</kbd> and scroll moves along the timeline.</p>
 
+  <details class="card piece harm" id="harm" open>
+    <summary><span class="eyebrow">Chords and melody</span><span class="meta" id="harmSum"></span></summary>
+    <div id="harmBody"></div>
+  </details>
+
+  <section class="card pins" id="pins" hidden aria-label="Comments on this map"></section>
+
   <div class="lower">
     <section class="card" id="insp" aria-label="Inspector"></section>
-    <section class="card" aria-label="Comments">
-      <div class="cmhead"><div><div class="eyebrow">Commentary</div><h2>Comments</h2></div></div>
-      <div class="cmfilters" id="cmFilters" role="group" aria-label="Show comments from"></div>
+    <section class="card" aria-label="Commentary">
+      <div class="cmhead"><div><div class="eyebrow">In the map</div><h2>Commentary</h2></div></div>
+      <div class="cmfilters" id="cmFilters" role="group" aria-label="Show commentary from"></div>
       <div id="comments"></div>
     </section>
   </div>
-  <p class="fbfoot" id="fbFoot" hidden><button class="linkbtn" type="button" id="bFeedback2">Question? Problem? Make a suggestion</button></p>
+  </div>
 </div>
 <div class="toast" id="toast" hidden></div>
 <dialog class="card copybox" id="copyBox">

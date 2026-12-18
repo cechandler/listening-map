@@ -1,7 +1,7 @@
 /* ===== Looks: the page theme and light or dark mode =====
-   Loaded in <head> so the page paints in the chosen look. A theme is a CSS layer in src/client/themes/<id>.css,
+   Loaded after the course settings arrive. A theme is a CSS layer in src/client/themes/<id>.css,
    scoped by the build to :root[data-skin="<id>"]. Light or dark is data-theme ("light", "dark", or none for the
-   system setting), which every theme follows. The course file sets the default theme (THEME) and which themes
+   system setting), which every theme follows. The instructor sets the default theme (THEME) and which themes
    students may pick (THEMES). Choices are kept on the viewer's device only. */
 const LOOKS = [
   {id: 'studio', name: 'Studio', blurb: 'Quiet and clean. The original look.',
