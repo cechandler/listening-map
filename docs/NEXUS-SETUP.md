@@ -4,9 +4,36 @@ Use [Nexus course 28397](https://nexus.union.edu/course/view.php?id=28397) and t
 
 ## 1. Deploy the test Worker
 
-1. In the Listening Map GitHub repository, open **Settings → Secrets and variables → Actions**. Add repository secrets `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN` (Workers Scripts edit and D1 edit for this account) and `COURSE_TOOL_LTI_KEY`. Use the same private deploy key as Theory Lab. The public half already has read access to the shared package.
-2. When ready to deploy, use **Deploy Listening Map test** on `main`. A push to `main` also runs it. It tests the tool, finds or creates D1 database `listening-map-test`, fills in its ID in the runner's checkout, applies migrations and deploys the Worker. Keep the placeholders in git.
-3. Open [the test gateway](https://listening-map-test.union-music.workers.dev/) and [the public keyset](https://listening-map-test.union-music.workers.dev/lti/jwks). Check that the keyset contains a key. The first visit creates this copy's signing key. An empty list of accepted platforms is expected initially.
+1. Make a new read-only deploy key on `course-tool-lti` for this repository. Theory Lab's private key was deleted from the Mac and GitHub won't show a saved secret again, so it can't be reused. Leave Theory Lab's key in place, since its deploys still use it.
+   1. In Terminal, make the key pair. It has no passphrase because GitHub Actions can't type one.
+
+      ```bash
+      ssh-keygen -t ed25519 -N "" -C "listening-map-deploys" -f ~/.ssh/listening-map-deploys
+      ```
+
+   2. Copy the public half.
+
+      ```bash
+      pbcopy < ~/.ssh/listening-map-deploys.pub
+      ```
+
+   3. Open [course-tool-lti → Settings → Deploy keys](https://github.com/cechandler/course-tool-lti/settings/keys) and choose **Add deploy key**. Title it `listening-map-deploys`, paste the public half, leave **Allow write access** unchecked and save.
+   4. Copy the private half.
+
+      ```bash
+      pbcopy < ~/.ssh/listening-map-deploys
+      ```
+
+   5. Open [listening-map → Settings → Secrets and variables → Actions](https://github.com/cechandler/listening-map/settings/secrets/actions). Add a repository secret named `COURSE_TOOL_LTI_KEY` and paste the whole private half, including its BEGIN and END lines.
+   6. After the first deploy works, delete both local key files. If the key is needed again, make a new one and remove the old one from `course-tool-lti`.
+
+      ```bash
+      rm ~/.ssh/listening-map-deploys ~/.ssh/listening-map-deploys.pub
+      ```
+
+2. On the same Actions secrets page add `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN`. The token needs Workers Scripts edit and D1 edit for this account. It may need to be a new one too, because Cloudflare shows a token only once and GitHub won't show Theory Lab's. Make a separate token for Listening Map in the Cloudflare dashboard. Don't roll Theory Lab's token, since that would break its deploys.
+3. When ready to deploy, use **Deploy Listening Map test** on `main`. A push to `main` also runs it. It tests the tool, finds or creates D1 database `listening-map-test`, fills in its ID in the runner's checkout, applies migrations and deploys the Worker. Keep the placeholders in git.
+4. Open [the test gateway](https://listening-map-test.union-music.workers.dev/) and [the public keyset](https://listening-map-test.union-music.workers.dev/lti/jwks). Check that the keyset contains a key. The first visit creates this copy's signing key. An empty list of accepted platforms is expected initially.
 
 Never set `DEV_LOGIN` or `DEV_PLATFORMS` on a deployed Worker.
 
@@ -48,7 +75,7 @@ Deploy the updated test copy and verify the gateway lists the new registration. 
 
 ## 3. Check both activities
 
-1. Add an **External tool** activity. Choose **Listening Map (test) → Select content → Listening maps**. Leave it ungraded. Save and launch as instructor. Confirm the console opens and Students shows the Nexus roster.
+1. Add an **External tool** activity. Choose **Listening Map (test) → Select content → Listening maps**. Leave it ungraded. Save and launch as instructor. The start screen opens. Click **Instructor console**, then confirm the console opens and Students shows the Nexus roster.
 2. Add a second activity with **Listening assignment**. Set gradebook points, save, then launch it as instructor. Set the corresponding point total, instructions and sharing. For complete/incomplete use a one-point column. If the picker was skipped, choose the activity type on first instructor launch.
 3. Use an enrolled test student to open the assignment, make a map, add a label and hand it in. In the instructor console open **Grading queue**, pin a comment and send a grade. Check the student sees it and the correct Nexus column has the score. **Assignments** shows waiting grades and a Retry button. If it says **No grade column**, check grade services and launch the graded Nexus activity again.
 4. If names are missing, check name sharing and membership services, then relaunch. Names are looked up on demand. The console uses the gradebook list to show unopened assignments in a course copy when Nexus supplies their resource links and Listening Map identifiers.

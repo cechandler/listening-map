@@ -167,7 +167,7 @@ export const Theory = (() => {
     const ap = /^(.*)\/((?:[iv]+°?|[iv]+o|[IV]+))$/.exec(s), where = hkeyName(k);
     if (ap) {
       const head = parseRN(ap[1]), t = parseRN(ap[2]), tc = t && chordOfRN(t, k);
-      if (!head) return bad(`"${ap[1]}" isn't a Roman numeral Theory Lab can read.`);
+      if (!head) return bad(`"${ap[1]}" isn't a Roman numeral Listening Map can read.`);
       if (!tc || (tc.q !== "M" && tc.q !== "m")) return bad(`An applied chord points to a major or minor triad in ${where}, and ${ap[2]} isn't one.`);
       if (tc.deg === 0) return bad(`A chord applied to the tonic is an ordinary chord in ${where}: write ${ap[1]}.`);
       if (head.deg !== 4 && head.deg !== 6) return bad("An applied chord is a V or vii° (or their seventh chords) of the chord after the slash.");
@@ -177,7 +177,7 @@ export const Theory = (() => {
       return { ok: true, ...c, rn: c.rn + "/" + tc.rn, kind: "applied", of: tc.rn, key: k };
     }
     const m = /^([b#]?)(.*)$/.exec(s), acc = m[1] === "b" ? -1 : m[1] === "#" ? 1 : 0, p = parseRN(m[2]);
-    if (!p) return bad(`"${String(str).trim()}" isn't a Roman numeral or chord symbol Theory Lab can read.`);
+    if (!p) return bad(`"${String(str).trim()}" isn't a Roman numeral or chord symbol Listening Map can read.`);
     const c = (acc === 0 && chordOfRN(p, k)) || borrowedRN(p, acc, k) || (acc === -1 && neapolitan(p, k));
     if (c) return { ok: true, kind: "diatonic", ...c, key: k };
     if (acc === -1 && k.mode === "minor" && chordOfRN(p, k)) return bad(`In ${where} that chord is ${chordOfRN(p, k).rn}, with no flat: the key already has that note.`);
@@ -191,7 +191,7 @@ export const Theory = (() => {
     if (!c) {
       const n = parseNote(s), rest = n ? n.rest.trim().replace(/♭/g, "b").replace(/♯/g, "#") : "";
       if (n && MORE_SYM.test(rest)) return { ok: true, kind: "other", symbol: pn(n.p) + n.rest.trim(), root: n.p, pcs: null };
-      return bad(`"${s}" isn't a Roman numeral or chord symbol Theory Lab can read.`);
+      return bad(`"${s}" isn't a Roman numeral or chord symbol Listening Map can read.`);
     }
     const pcs = buildChord({ s: 28 + c.root.L, a: c.root.a }, chordDef(c.q).iv).map(pickOfNote), sev = pcs.length === 4;
     const inv = c.bass ? pcs.findIndex(p => sameP(p, c.bass)) : 0;
@@ -221,7 +221,7 @@ export const Theory = (() => {
     e.text = s; e.symbol = e.symbol || chordSymbol(e.root, e.q, e.inv ? e.bass : null);
     e.label = roman ? e.rn : e.symbol;
     const where = hkeyName(k), kindWord = e.q ? CHORDS[chordTopic(e.q)][e.q].label.replace(/ \(.*\)$/, "") + (e.sev ? " chord" : " triad") : "";
-    const lead = e.q ? `${roman ? e.rn + " in " + where + " is " + e.symbol : e.symbol + (e.rn ? " is " + e.rn + " in " + where : "")}: ${spellP(e.pcs)}, a ${kindWord}${e.outside ? " over " + pn(e.bass) : " in " + INV_NAME[e.inv]}.`.replace(/, a augmented/, ", an augmented") : `${e.symbol}: Theory Lab keeps this symbol but doesn't analyze it.`;
+    const lead = e.q ? `${roman ? e.rn + " in " + where + " is " + e.symbol : e.symbol + (e.rn ? " is " + e.rn + " in " + where : "")}: ${spellP(e.pcs)}, a ${kindWord}${e.outside ? " over " + pn(e.bass) : " in " + INV_NAME[e.inv]}.`.replace(/, a augmented/, ", an augmented") : `${e.symbol}: Listening Map keeps this symbol but doesn't analyze it.`;
     const fn = e.kind === "diatonic" ? functionOf({ ...e, q: e.q }, k) : null;
     const more = e.kind === "applied" ? ` It is applied to ${e.of}, so it leads there.` : e.kind === "borrowed" ? ` It is borrowed from ${hkeyName(parallelOf(k))}.` : e.kind === "neapolitan" ? " It is the Neapolitan chord, usually in first inversion before a dominant."
       : fn && fn.fn ? ` Function: ${fnPhrase(fn)}.` : e.kind === "symbol" ? ` It isn't a chord in ${where}.` : "";
