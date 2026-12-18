@@ -4,12 +4,14 @@ import os from "node:os";
 import path from "node:path";
 import { spawn, execFileSync } from "node:child_process";
 import { setTimeout as wait } from "node:timers/promises";
-import { createFakeMoodle } from "course-tool-lti/fake-moodle";
+import { createFakeMoodle, MEMBERS } from "course-tool-lti/fake-moodle";
 import { jwtVerify } from "jose";
 
 const tool="http://localhost:5142", issuer="http://localhost:5143";
 let fail=false;
-const moodle=await createFakeMoodle({tool,port:5143,name:"Listening Map",failScore:()=>fail});
+// Moodle's member list gives short role names ("Learner"), unlike launches.
+const members=MEMBERS.map(m=>({...m,roles:m.roles.map(r=>r.split("#").pop())}));
+const moodle=await createFakeMoodle({tool,port:5143,name:"Listening Map",members,failScore:()=>fail});
 const {received}=moodle;
 const state=fs.mkdtempSync(path.join(os.tmpdir(),"lm-test-"));
 const check=(name,condition,detail)=>{ assert.ok(condition,name+" "+(detail||"")); console.log("PASS",name); };
@@ -137,7 +139,8 @@ async function exercise() {
 
   const dash=await api(teacherSid,"dashboard");
   assert.equal(dash.work.filter(w=>w.pending).length,3);
-  assert.ok(dash.missing.includes("Nora Newcomer"));
+  assert.ok(dash.missing.includes("Nora Newcomer"), "students who never opened the tool are listed");
+  assert.ok(!dash.missing.includes("Pat Teacher"));
   check("listen: students can't grade", !!(await refused(api(one, "listenGrade", m1.id, 20, ""))) && !!(await refused(api(one, "listenOpen", { grade: m2.id }))));
   let g = await api(teacherSid, "listenGradeComment", m1.id, 12, "Check this cadence.");
   check("listen: the grading view shows the handed-in copy and the pin", g.mode === "grade" && g.map.data.tiers[0][0].label === "Verse" && g.comments.some((x) => x.kind === "grade" && x.t === 12));

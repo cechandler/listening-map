@@ -1,10 +1,10 @@
-import { isLearner, SCOPE } from "course-tool-lti/lti";
+import { SCOPE } from "course-tool-lti/lti";
 import { accessToken } from "../platforms";
 import { requireTeacher, type Ctx } from "./auth";
 import { courseAsgs, sources } from "./activities";
 import { all, one, json } from "./db";
 import { queue } from "./grades";
-import { courseNames } from "./names";
+import { courseNames, isStudent } from "./names";
 import { listeningStates } from "./listening";
 import { presets } from "./presets";
 
@@ -43,7 +43,7 @@ export async function dashboard(c:Ctx) {
   ]);
   const name = (id:number)=>names.names["u:"+id]?.name || "Student "+id;
   const students = users.map(({user_id:id})=>({id,name:name(id)}));
-  const missing = names.missing.filter(m=>isLearner(m.roles)).map(m=>m.name || "Student");
+  const missing = names.missing.filter(m=>isStudent(m.roles)).map(m=>m.name || "Student");
   const work = rows.filter(r=>r.handed_n && !r.published).sort((a,b)=>a.handed_at-b.handed_at)
     .map(r=>({...r,name:name(r.user_id),pending:r.handed_at>r.graded_at}));
   const extra = await unopened(c,new Set(asgs.map(a=>a.link_id)),new Set(Object.values(targets).map(t=>t.lineitem)));

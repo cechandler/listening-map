@@ -11,6 +11,8 @@ export interface Names {
   missing: Member[]; // in Nexus, never opened Listening Map
   error: string;
 }
+// Moodle's member list gives short role names ("Learner"), while launches give full URIs (".../membership#Learner").
+export const isStudent = (roles: string[]) => roles.some((r) => r === "Learner" || r.endsWith("/membership#Learner"));
 // Names for everyone enrolled in this course: from Nexus when it answers, else stand-ins.
 export async function courseNames(c: Ctx): Promise<Names> {
   if (c.memo.names) return c.memo.names;
